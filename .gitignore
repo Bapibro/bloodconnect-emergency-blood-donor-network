@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+server/node_modules/
+client/node_modules/
+
+# Environment variables & secrets (NEVER commit)
+.env
+server/.env
+client/.env
+.env.*
+!.env.example
+!server/.env.example
+
+# Build outputs
+client/dist/
+dist/
+build/
+
+# Logs & caches
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.vite/

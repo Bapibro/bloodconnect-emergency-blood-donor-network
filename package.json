@@ -1,0 +1,17 @@
+{
+  "name": "bloodconnect",
+  "version": "1.0.0",
+  "private": true,
+  "description": "BloodConnect — Emergency Blood Donor Network (Full-Stack MERN Application)",
+  "scripts": {
+    "dev": "concurrently -n API,WEB -c red,blue \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "dev:demo": "concurrently -n API,WEB -c red,blue \"npm --prefix server run dev:memory\" \"npm --prefix client run dev\"",
+    "seed": "npm --prefix server run seed",
+    "test:server": "npm --prefix server test",
+    "build": "npm --prefix client run build",
+    "start": "npm --prefix server start"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  }
+}

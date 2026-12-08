@@ -50,7 +50,10 @@ export default function HospitalsDirectoryPage() {
   const mapMarkers = useMemo(() => {
     const markers = [];
     for (const h of filteredHospitals) {
-      const [lng, lat] = h.location?.coordinates || [];
+      const rawCoords = Array.isArray(h.location?.coordinates)
+        ? h.location.coordinates
+        : h.location?.coordinates?.coordinates;
+      const [lng, lat] = Array.isArray(rawCoords) ? rawCoords : [];
       if (lat && lng) {
         markers.push({
           lat,

@@ -291,4 +291,11 @@ describe('BloodConnect Formal Test Cases (TC01–TC15 + AI & Forgot Password)', 
     assert.equal(aiSafety.status, 200);
     assert.equal(aiSafety.body.mode, 'safety_guardrail');
   });
+
+  it('TC00: Health endpoint reports ok status and connected database', async () => {
+    const res = await request(app).get('/api/health');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.status, 'ok');
+    assert.equal(res.body.database, 'connected');
+  });
 });

@@ -10,6 +10,7 @@ client/.env
 .env.*
 !.env.example
 !server/.env.example
+!client/.env.example
 
 # Build outputs
 client/dist/

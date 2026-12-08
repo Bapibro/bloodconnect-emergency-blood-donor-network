@@ -26,7 +26,8 @@ BloodConnect is a full-stack emergency healthcare coordination platform connecti
 - [Architecture & Routes](docs/ARCHITECTURE.md)
 - [REST API Documentation](docs/API_DOCUMENTATION.md)
 - [Database Design](docs/DATABASE_DESIGN.md)
-- [Test Plan & Executed Cases (TC01–TC15)](docs/TEST_PLAN.md)
+- [Production Deployment Guide (Atlas + Render + Vercel)](docs/DEPLOYMENT.md)
+- [Test Plan & Executed Cases (TC00–TC15)](docs/TEST_PLAN.md)
 - [AI Usage Log](docs/AI_USAGE_LOG.md)
 
 ---

@@ -3,7 +3,7 @@ import { Server as SocketIOServer } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import { env } from './config/env.js';
 import { connectDatabase } from './config/db.js';
-import { createApp } from './app.js';
+import { createApp, isOriginAllowed } from './app.js';
 import { setSocketIO } from './services/notificationService.js';
 import { ensureDemoSeed } from './seed/seedDemo.js';
 
@@ -19,7 +19,11 @@ async function bootstrap() {
 
   const io = new SocketIOServer(server, {
     cors: {
-      origin: env.clientUrl,
+      origin: (origin, callback) => {
+        if (isOriginAllowed(origin)) return callback(null, true);
+        return callback(new Error('Socket.IO CORS origin not allowed'));
+      },
+      credentials: true,
       methods: ['GET', 'POST'],
     },
   });

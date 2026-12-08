@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
+import mongoose from 'mongoose';
 import { env } from './config/env.js';
 import authRoutes from './routes/authRoutes.js';
 import donorRoutes from './routes/donorRoutes.js';
@@ -18,13 +19,29 @@ import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { BLOOD_GROUPS, COMPONENT_TYPES, getCompatibilitySummary } from './utils/bloodCompatibility.js';
 import { CITY_COORDINATES } from './utils/geo.js';
 
+export function isOriginAllowed(origin) {
+  if (!origin) return true; // Non-browser tools, curl, health checks
+  const normalized = origin.replace(/\/+$/, '');
+  if (env.allowedOrigins.includes(normalized)) return true;
+  if (env.allowVercelPreviews && /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(normalized)) {
+    return true;
+  }
+  return false;
+}
+
 export function createApp() {
   const app = express();
 
+  app.set('trust proxy', 1);
   app.use(helmet());
   app.use(
     cors({
-      origin: env.clientUrl,
+      origin: (origin, callback) => {
+        if (isOriginAllowed(origin)) {
+          return callback(null, true);
+        }
+        return callback(new Error(`CORS origin not allowed: ${origin}`));
+      },
       credentials: true,
     })
   );
@@ -50,9 +67,12 @@ export function createApp() {
   app.use('/api/auth', authLimiter);
 
   app.get('/api/health', (_req, res) => {
+    const dbConnected = mongoose.connection.readyState === 1;
     res.json({
       status: 'ok',
       service: 'BloodConnect API',
+      environment: env.nodeEnv,
+      database: dbConnected ? 'connected' : 'disconnected',
       timestamp: new Date().toISOString(),
       demoSeedEnabled: env.seedDemoData,
     });

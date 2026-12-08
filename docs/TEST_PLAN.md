@@ -21,10 +21,11 @@
 
 ## 2. Executed Test Cases (TC01–TC15 + Additional Verification)
 
-All cases below were executed via `npm --prefix server test` (`server/tests/tc01_to_tc15.test.js`, `server/tests/compatibility_and_api.test.js`, and `server/tests/demo_seed_and_roles.test.js`). Total run result: **23 passed, 0 failed**.
+All cases below were executed via `npm --prefix server test` (`server/tests/tc01_to_tc15.test.js`, `server/tests/compatibility_and_api.test.js`, and `server/tests/demo_seed_and_roles.test.js`). Total run result: **24 passed, 0 failed**.
 
 | Test ID | Test Description | Input | Expected Result | Actual Result | Pass/Fail |
 |---|---|---|---|---|---|
+| TC00 | Backend health & DB connection | `GET /api/health` against live Express + Mongoose connection | `200 OK` with `status: "ok"` and `database: "connected"` | Returned `200` with `status === "ok"` and `database === "connected"` | **Pass** |
 | TC01 | Successful user registration | Valid patient & hospital registration payloads to `POST /api/auth/register` | `201 Created` with JWT token and created profile | Returned `201`, valid JWT token, and created Patient/Hospital records | **Pass** |
 | TC02 | Duplicate email registration rejection | Second `POST /api/auth/register` using `tc01.patient@example.com` | `409 Conflict` duplicate email rejection | Returned `409` with duplicate error message | **Pass** |
 | TC03 | Successful login | `POST /api/auth/login` with registered email & valid password | `200 OK` with signed JWT token | Returned `200` and JWT token | **Pass** |

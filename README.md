@@ -4,20 +4,34 @@
 **Repository:** `bloodconnect-emergency-blood-donor-network`  
 **Student:** Saurabh Mukherjee (`BT240114CS`) — B.Tech 5th Semester Full-Stack Project with AI Integration
 
+---
+
+## Project Overview
+
 BloodConnect is a full-stack emergency healthcare coordination platform connecting voluntary blood donors, patients, verified hospitals, and platform administrators using medically reviewed blood-component compatibility rules, geospatial distance matching, real-time notifications, consent-based privacy protection, and an AI Blood Request Assistant.
 
 ---
 
-## Functional Modules (8 Complete Modules)
+## Key Features & Functional Modules
 
-1. **Authentication & User Management:** Registration, login, bcrypt hashing, JWT sessions, logout, forgot/reset password workflow, role-based access control, profile & password updates.
+1. **Authentication & User Management:** Registration, login, `bcryptjs` password hashing, JWT sessions, logout, forgot/reset password workflow, role-based access control (`donor`, `patient`, `hospital`, `admin`), profile & password updates.
 2. **Donor Management:** Donor onboarding, blood group/age/weight, city & GPS coordinates, availability toggle (`available` / `unavailable` / `cooldown`), last donation date, donation history.
 3. **Emergency Blood Requests:** Create requests with patient info, blood component (`rbc`, `whole_blood`, `plasma`, `platelets`), units, urgency, hospital location, status lifecycle, cancellation/deletion.
 4. **Smart Donor Matching:** Component-aware compatibility rules (distinguishing RBC vs. Plasma vs. Whole Blood), 56-day baseline interval readiness, availability filter, Haversine distance ranking, and Leaflet/OpenStreetMap visualization.
 5. **Notification System:** In-app notification center, Socket.IO real-time updates, unread tracking, optional Nodemailer SMTP delivery, SMS/Push readiness metadata.
 6. **Hospital Management:** Hospital registration with license number, admin verification workflow, institutional profile, request monitoring, and donor response tracking.
 7. **Admin Dashboard:** Recharts analytics (blood group distribution & 6-month donation/request trends), user/donor verification, hospital verification, request moderation, suspicious account suspension, and audit logs.
-8. **AI-Powered Blood Request Assistant:** Request completeness analyzer, workflow guidance, and urgency classification for human review—using Gemini/OpenAI when API credentials are configured, with a full deterministic rule-based fallback for local demonstrations.
+8. **AI-Powered Blood Request Assistant:** Request completeness analyzer, workflow guidance, and urgency classification for human review—using Gemini/OpenAI when API credentials are configured, with a deterministic rule-based fallback for local demonstrations.
+
+---
+
+## Technology Stack
+
+- **Frontend:** React 18, Vite, Tailwind CSS, React Router v7, Lucide React, Recharts, Leaflet (OpenStreetMap), Socket.IO Client, Axios
+- **Backend:** Node.js, Express.js, Mongoose, Socket.IO, Zod, Helmet, Express Rate Limit, Nodemailer
+- **Database:** MongoDB / MongoDB Atlas (`mongodb-memory-server` optional for local zero-setup demo)
+- **Authentication & Security:** JWT (`jsonwebtoken`), `bcryptjs`, Role-Based Access Control (RBAC), CORS allowlist
+- **Deployment Target:** Vercel (Frontend) + Render (Backend) + MongoDB Atlas (Database)
 
 ---
 
@@ -32,19 +46,19 @@ BloodConnect is a full-stack emergency healthcare coordination platform connecti
 
 ---
 
-## Localhost Setup & Running
+## Installation & Localhost Setup
 
 ### 1. Environment Variables
 Copy `server/.env.example` to `server/.env` and configure:
 ```env
 PORT=5000
 NODE_ENV=development
-CLIENT_URL=http://localhost:5173
+FRONTEND_URL=http://localhost:5173
 MONGODB_URI=mongodb://127.0.0.1:27017/bloodconnect
 JWT_SECRET=replace_with_strong_32_char_random_secret
-# Optional AI Keys (rule-based fallback works automatically when blank)
-GEMINI_API_KEY=
-OPENAI_API_KEY=
+# Optional AI Key (rule-based fallback works automatically when blank)
+AI_PROVIDER=gemini
+AI_API_KEY=
 ```
 
 ### 2. Install Dependencies
@@ -70,6 +84,20 @@ npm run dev:demo
 npm --prefix server test
 npm run build
 ```
+
+---
+
+## Screenshots
+
+| Page / Module | Route | Description |
+|---|---|---|
+| **Landing Page & Compatibility Checker** | `/` | Live emergency request metrics, RBC vs. Plasma compatibility tool, and clinical notice |
+| **Smart Donor Discovery Map** | `/donors` | Interactive Leaflet + OpenStreetMap donor search with privacy-protected cards |
+| **Emergency Blood Requests Feed** | `/requests` | Live emergency command feed with urgency badges and active map pins |
+| **AI Blood Request Assistant** | `/ai-assistant` | Request completeness analyzer, workflow chat, and human-review urgency classification |
+| **Admin Analytics Console** | `/admin` | Recharts blood group distribution, monthly activity chart, hospital verification, and audit logs |
+
+> *Tip:* Capture screenshots from your running localhost (`http://localhost:5173`) or deployed Vercel app into `docs/screenshots/` and link them in this table for your final B.Tech project report.
 
 ---
 

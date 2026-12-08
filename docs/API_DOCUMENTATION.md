@@ -1,46 +1,40 @@
 # BloodConnect — REST API Documentation
 
-**Base URL (Localhost):** `http://localhost:5000/api`  
+**Production Base URL (Render):** `https://bloodconnect-api-n8vn.onrender.com/api`  
+**Localhost Base URL:** `http://localhost:5000/api`  
 **Authentication:** Bearer JWT in `Authorization: Bearer <token>` header.
 
 ---
 
-## 1. Authentication (`/api/auth`)
+## 1. Health & Public Reference (`/api/health`, `/api/reference`)
+
+### `GET /api/health`
+- **Auth:** Public
+- **Response (`200 OK`):** `{ "status": "ok", "service": "BloodConnect API", "environment": "production", "database": "connected", "dbEngine": "supabase-postgresql" }`
+
+### `GET /api/reference/compatibility`
+- **Auth:** Public
+- **Query Params:** `bloodGroup`, `componentType` (`rbc` | `whole_blood` | `plasma` | `platelets`)
+
+### `GET /api/reference/nagpur-blood-banks`
+- **Auth:** Public
+- **Description:** Returns verified public reference listings for Nagpur government blood banks (GMCH Nagpur, IGGMC / Mayo Hospital, AIIMS Nagpur).
+
+---
+
+## 2. Authentication (`/api/auth`)
 
 ### `POST /api/auth/register`
-- **Auth:** Public
-- **Request Body:**
-```json
-{
-  "name": "Aarav Mehta",
-  "email": "aarav@example.com",
-  "password": "Password@123",
-  "phone": "+91-98111-10101",
-  "role": "donor",
-  "age": 26,
-  "weightKg": 72,
-  "bloodGroup": "O-",
-  "city": "New Delhi",
-  "area": "Saket"
-}
-```
-- **Response (`201 Created`):**
-```json
-{
-  "token": "eyJhbGciOiJIUzI1NiIs...",
-  "user": { "_id": "...", "name": "Aarav Mehta", "email": "aarav@example.com", "role": "donor" },
-  "profile": { "_id": "...", "bloodGroup": "O-", "availabilityStatus": "available" }
-}
-```
+- **Auth:** Public (`role`: `'donor' | 'patient' | 'hospital'`)
+- **Response (`201 Created`):** `{ "token": "...", "user": { ... }, "profile": { ... } }`
 
 ### `POST /api/auth/login`
 - **Auth:** Public
-- **Request Body:** `{ "email": "aarav@example.com", "password": "Password@123" }`
+- **Request Body:** `{ "email": "...", "password": "..." }`
 - **Response (`200 OK`):** `{ "token": "...", "user": { ... }, "profile": { ... } }`
 
-### `GET /api/auth/me`
+### `GET /api/auth/me` & `PUT /api/auth/password`
 - **Auth:** Bearer JWT required
-- **Response (`200 OK`):** Current user record and role-specific profile.
 
 ### `POST /api/auth/forgot-password` & `POST /api/auth/reset-password`
 - **Auth:** Public
@@ -48,138 +42,99 @@
 
 ---
 
-## 2. Donors (`/api/donors`)
+## 3. Donors (`/api/donors`)
 
 ### `GET /api/donors` (alias `/api/donors/search`)
 - **Auth:** Optional JWT (privacy-protected: omits phone, email, and street address)
-- **Query Params:** `bloodGroup`, `componentType` (`rbc` | `whole_blood` | `plasma` | `platelets`), `city`, `lat`, `lng`, `maxDistanceKm`, `onlyAvailable`
-- **Response (`200 OK`):**
-```json
-{
-  "compatibility": {
-    "recipientBloodGroup": "A+",
-    "componentType": "rbc",
-    "compatibleDonorGroups": ["O-", "O+", "A-", "A+"]
-  },
-  "totalMatched": 2,
-  "donors": [
-    {
-      "_id": "...",
-      "name": "Aarav Mehta",
-      "bloodGroup": "O-",
-      "matchType": "Compatible Group",
-      "distanceKm": 7.4,
-      "availabilityStatus": "available",
-      "privacyProtected": true
-    }
-  ]
-}
-```
+- **Query Params:** `bloodGroup`, `componentType`, `city`, `lat`, `lng`, `maxDistanceKm`, `onlyAvailable`
+
+### `GET /api/donors/me/profile`, `PUT /api/donors/me/profile` (alias `PUT /api/donors/profile`), `GET /api/donors/me/dashboard`
+- **Auth:** Bearer JWT (`role: donor`)
+
+### `PATCH /api/donors/me/availability` (alias `PUT /api/donors/availability`)
+- **Auth:** Bearer JWT (`role: donor`)
+- **Request Body:** `{ "availabilityStatus": "available" | "unavailable" | "cooldown" }`
+
+### `POST /api/donors/report/:userId`
+- **Auth:** Bearer JWT
+- **Request Body:** `{ "reason": "..." }` (minimum 5 characters; increments `reported_count` and flags donor profile at >= 3 reports)
 
 ### `GET /api/donors/:id`
 - **Auth:** Optional JWT (privacy-protected summary)
 
-### `PUT /api/donors/availability` (alias `PATCH /api/donors/me/availability`)
-- **Auth:** Bearer JWT (`role: donor`)
-- **Request Body:** `{ "availabilityStatus": "available" | "unavailable" | "cooldown" }`
+---
 
-### `PUT /api/donors/profile` (alias `PUT /api/donors/me/profile`)
-- **Auth:** Bearer JWT (`role: donor`)
-- **Description:** Updates donor age, weight, blood group, location, contact preferences, and notes.
+## 4. Patients (`/api/patients`)
+- `GET /api/patients/me/profile`, `PUT /api/patients/me/profile`, `GET /api/patients/me/dashboard` (`role: patient`)
 
 ---
 
-## 3. Blood Requests (`/api/requests`)
+## 5. Hospitals (`/api/hospitals`)
+
+### `GET /api/hospitals`
+- **Auth:** Public
+- **Query Params:** `city`
+- **Description:** Returns verified registered partner hospitals (`_id`, `hospitalName`, `hospitalType`, `emergencyDeskPhone`, `hasBloodBank`, `location`, `verificationStatus`).
+
+### `POST /api/hospitals`, `GET /api/hospitals/me/profile` (`GET /profile`), `PUT /api/hospitals/me/profile` (`PUT /profile`), `GET /api/hospitals/me/dashboard`
+- **Auth:** Bearer JWT (`role: hospital`)
+
+---
+
+## 6. Blood Requests (`/api/requests`) & Matching (`/api/matching`)
 
 ### `POST /api/requests`
 - **Auth:** Bearer JWT (`role: patient | hospital | admin`)
-- **Request Body:**
-```json
-{
-  "patientName": "Rohan Verma",
-  "bloodGroup": "A+",
-  "componentType": "rbc",
-  "unitsRequired": 2,
-  "hospitalName": "AIIMS Trauma Center",
-  "hospitalAddress": "Ansari Nagar East",
-  "city": "New Delhi",
-  "requiredByDate": "2026-12-08",
-  "urgencyLevel": "critical",
-  "contactName": "Dr. Kapoor",
-  "contactPhone": "+91-11-26590000"
-}
-```
-- **Response (`201 Created`):** Creates request, runs smart matching, sends notifications to compatible donors, and returns `{ request, matchedDonorCount, compatibility }`.
+- **Response (`201 Created`):** Persists request, runs smart matching, emits Socket.IO/in-app alerts to compatible nearby donors, and returns `{ request, matchedDonorCount, compatibility }`.
 
-### `GET /api/requests` & `GET /api/requests/:id`
-- **Auth:** Optional JWT (contact phone masked from anonymous visitors; responding donor contact revealed to requester only when `consentToShareContact: true`).
-
-### `PUT /api/requests/:id/status` (alias `PATCH /api/requests/:id/status`)
-- **Auth:** Bearer JWT (Request owner or `admin`)
-- **Request Body:** `{ "status": "Pending" | "Matching Donors" | "Donor Responded" | "Fulfilled" | "Cancelled" | "Expired" }`
-
-### `DELETE /api/requests/:id`
-- **Auth:** Bearer JWT (Request owner or `admin`)
+### `GET /api/requests`, `GET /api/requests/:id`, `GET /api/requests/mine`, `GET /api/requests/nearby`
+- **Privacy Rule:** Contact phone masked from anonymous visitors; responding donor contact revealed to requester only when `consentToShareContact: true`.
 
 ### `POST /api/requests/:id/respond`
 - **Auth:** Bearer JWT (`role: donor`)
 - **Request Body:** `{ "decision": "accepted" | "declined", "message": "...", "consentToShareContact": true }`
 
----
+### `PATCH /api/requests/:id/status` (alias `PUT /api/requests/:id/status`) & `DELETE /api/requests/:id`
+- **Auth:** Bearer JWT (Request owner or `admin`)
 
-## 4. Matching (`/api/matching`)
+### `POST /api/requests/:id/complete`
+- **Auth:** Bearer JWT (Request owner or `admin`)
+- **Description:** Records fulfilled donation unit(s), creates a `donation_records` row, and puts the donor into cooldown.
 
 ### `GET /api/matching/:requestId`
-- **Auth:** Optional JWT
-- **Description:** Evaluates component-specific compatibility, 56-day donation interval readiness, and Haversine distance ranking for a saved `BloodRequest`.
+- **Auth:** Optional JWT — evaluates component-specific compatibility, 56-day interval readiness, and Haversine distance ranking.
 
 ---
 
-## 5. Notifications (`/api/notifications`)
-
-### `GET /api/notifications`
-- **Auth:** Bearer JWT
-- **Response (`200 OK`):** `{ "notifications": [...], "unreadCount": 2 }`
-
-### `PUT /api/notifications/:id/read` (alias `PATCH /api/notifications/:id/read`)
-- **Auth:** Bearer JWT
+## 7. Donations (`/api/donations`) & Notifications (`/api/notifications`)
+- `GET /api/donations/me`, `POST /api/donations/me` (`role: donor`)
+- `GET /api/notifications`, `PATCH /api/notifications/:id/read` (`PUT`), `PATCH /api/notifications/read-all`
 
 ---
 
-## 6. Hospitals (`/api/hospitals`)
+## 8. Support Desk (`/api/support`)
 
-### `POST /api/hospitals`
-- **Auth:** Bearer JWT (`role: hospital`)
-- **Description:** Creates or updates the authenticated hospital's institutional profile.
+### `POST /api/support`
+- **Auth:** Public / Optional JWT
+- **Request Body:** `{ "name", "email", "category", "subject", "message" }`
 
-### `GET /api/hospitals/profile` (alias `GET /api/hospitals/me/profile`)
-- **Auth:** Bearer JWT (`role: hospital`)
+### `GET /api/support`
+- **Auth:** Bearer JWT (`role: admin`) — lists all tickets ordered newest first.
 
----
-
-## 7. Admin (`/api/admin`)
-
-### `GET /api/admin/dashboard` (alias `GET /api/admin/analytics`)
+### `PATCH /api/support/:id`
 - **Auth:** Bearer JWT (`role: admin`)
-- **Response (`200 OK`):** Platform totals, blood group distribution, and 6-month donation/request activity series.
-
-### `GET /api/admin/users`
-- **Auth:** Bearer JWT (`role: admin`)
-
-### `PUT /api/admin/users/:id/verify`
-- **Auth:** Bearer JWT (`role: admin`)
-- **Request Body:** `{ "verificationStatus": "verified" | "pending" | "rejected" | "flagged" }`
+- **Request Body:** `{ "status": "open" | "resolved" }` — updates ticket status and writes an entry to `admin_logs`.
 
 ---
 
-## 8. AI Blood Request Assistant (`/api/ai`)
-
-### `POST /api/ai/assist`
-- **Auth:** Optional JWT
-- **Request Body:** `{ "question": "What information is required to create a blood request?", "draft": null }`
-- **Response (`200 OK`):** Uses Gemini/OpenAI when API credentials exist in `server/.env`, or deterministic `rule_based_fallback` otherwise. Enforces non-medical safety boundaries.
-
-### `POST /api/ai/analyze-request`
-- **Auth:** Optional JWT
-- **Request Body:** `{ "draft": { "patientName": "...", "bloodGroup": "A+", ... } }`
-- **Response (`200 OK`):** Returns `completenessScore`, `missingFields`, `urgencyClassification` (`critical` / `urgent` / `standard` for human review), and `compatibilityHint`.
+## 9. Admin (`/api/admin`) & AI Assistant (`/api/ai`)
+- **Admin (`role: admin`):**
+  - `GET /api/admin/analytics` (`GET /dashboard`)
+  - `GET /api/admin/users`, `PATCH /api/admin/users/:id`, `PUT /api/admin/users/:id/verify`
+  - `PATCH /api/admin/donors/:id/verify`
+  - `GET /api/admin/hospitals`, `PATCH /api/admin/hospitals/:id/verify`
+  - `GET /api/admin/requests`, `PATCH /api/admin/requests/:id`
+  - `GET /api/admin/logs`
+- **AI Assistant:**
+  - `POST /api/ai/assist` — Q&A guidance using Gemini/OpenAI or deterministic `rule_based_fallback`, enforcing non-medical guardrails.
+  - `POST /api/ai/analyze-request` — Completeness score, missing fields, urgency classification (`critical` | `urgent` | `standard` for human review), and compatibility summary.

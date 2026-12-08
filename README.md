@@ -40,9 +40,10 @@ BloodConnect is a full-stack emergency healthcare coordination platform connecti
 
 ## Documentation Links
 
-- [Architecture & Routes](docs/ARCHITECTURE.md)
+- [College Project Submission Report](docs/COLLEGE_SUBMISSION_REPORT.md)
+- [Architecture, API Summary & Routes](docs/ARCHITECTURE.md)
 - [REST API Documentation](docs/API_DOCUMENTATION.md)
-- [Database Design](docs/DATABASE_DESIGN.md)
+- [Database Design & ER Diagram](docs/DATABASE_DESIGN.md)
 - [Production Deployment Guide (Supabase + Render + Vercel)](docs/DEPLOYMENT.md)
 - [Test Plan & Executed Cases (TC00–TC15)](docs/TEST_PLAN.md)
 - [AI Usage Log](docs/AI_USAGE_LOG.md)
@@ -91,17 +92,17 @@ npm run build
 
 ---
 
-## Screenshots
+## Key Routes & Modules
 
 | Page / Module | Route | Description |
 |---|---|---|
 | **Landing Page & Compatibility Checker** | `/` | Live emergency request metrics, RBC vs. Plasma compatibility tool, and clinical notice |
-| **Smart Donor Discovery Map** | `/donors` | Interactive Leaflet + OpenStreetMap donor search with privacy-protected cards |
-| **Emergency Blood Requests Feed** | `/requests` | Live emergency command feed with urgency badges and active map pins |
+| **Smart Donor Discovery Map** | `/donors` | Interactive Leaflet + OpenStreetMap donor search, quick city filters, safety reporting modal, and Nagpur blood banks |
+| **Hospital & Blood Bank Directory** | `/hospitals` | Public directory of verified network hospitals and GMCH, IGGMC, and AIIMS Nagpur centers |
+| **Emergency Blood Requests Feed** | `/requests` | Live emergency command feed with urgency badges, response indicators, and active map pins |
 | **AI Blood Request Assistant** | `/ai-assistant` | Request completeness analyzer, workflow chat, and human-review urgency classification |
-| **Admin Analytics Console** | `/admin` | Recharts blood group distribution, monthly activity chart, hospital verification, and audit logs |
-
-> *Tip:* Capture screenshots from your running localhost (`http://localhost:5173`) or deployed Vercel app into `docs/screenshots/` and link them in this table for your final B.Tech project report.
+| **Contact & Admin Support Inbox** | `/support` | Public/auth support desk form plus administrator ticket resolution (`open` / `resolved`) |
+| **Admin Analytics Console** | `/admin` | Recharts blood group distribution, monthly activity chart, user/hospital verification, and audit logs |
 
 ---
 

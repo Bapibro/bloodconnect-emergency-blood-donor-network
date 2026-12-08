@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Lock, Save } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Building2, Lock, Save } from 'lucide-react';
 import api from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { BLOOD_GROUPS, CITIES } from '../utils/constants';
@@ -171,7 +172,25 @@ export default function UserProfilePage() {
         </div>
       )}
 
-      {user?.role !== 'admin' && (
+      {user?.role === 'hospital' && (
+        <div className="card flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <Building2 className="mt-0.5 h-5 w-5 text-crimson" />
+            <div>
+              <h2 className="text-base font-bold text-ink">Hospital Institutional Profile</h2>
+              <p className="mt-1 text-xs text-slate-600">
+                Hospital details, emergency desk contacts, and facility address are managed on your
+                dedicated Hospital Profile page.
+              </p>
+            </div>
+          </div>
+          <Link to="/hospital/profile" className="btn-primary text-xs">
+            Open Hospital Profile
+          </Link>
+        </div>
+      )}
+
+      {(user?.role === 'donor' || user?.role === 'patient') && (
         <form onSubmit={handleSaveProfile} className="card space-y-5">
           <div className="grid gap-4 sm:grid-cols-2">
             <div>

@@ -50,6 +50,9 @@ export default function Navbar() {
           <NavLink to="/donors" className={navLinkClass}>
             Find Donors
           </NavLink>
+          <NavLink to="/hospitals" className={navLinkClass}>
+            Hospitals
+          </NavLink>
           <NavLink to="/requests" className={navLinkClass}>
             Emergency Requests
           </NavLink>
@@ -150,6 +153,9 @@ export default function Navbar() {
             <NavLink to="/donors" className={navLinkClass} onClick={() => setMobileOpen(false)}>
               Find Blood Donors
             </NavLink>
+            <NavLink to="/hospitals" className={navLinkClass} onClick={() => setMobileOpen(false)}>
+              Hospital Directory
+            </NavLink>
             <NavLink to="/requests" className={navLinkClass} onClick={() => setMobileOpen(false)}>
               Emergency Requests
             </NavLink>
@@ -176,15 +182,22 @@ export default function Navbar() {
                 >
                   Dashboard ({user.role})
                 </Link>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <Link
                     to="/notifications"
-                    className="btn-secondary"
+                    className="btn-secondary px-2 text-xs"
                     onClick={() => setMobileOpen(false)}
                   >
                     Alerts ({unreadCount})
                   </Link>
-                  <button type="button" onClick={handleLogout} className="btn-danger-outline">
+                  <Link
+                    to={user.role === 'hospital' ? '/hospital/profile' : '/profile'}
+                    className="btn-secondary px-2 text-xs"
+                    onClick={() => setMobileOpen(false)}
+                  >
+                    Profile
+                  </Link>
+                  <button type="button" onClick={handleLogout} className="btn-danger-outline px-2 text-xs">
                     Sign Out
                   </button>
                 </div>

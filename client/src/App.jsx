@@ -1,5 +1,5 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
 import ProtectedRoute from './components/ProtectedRoute';
@@ -14,6 +14,7 @@ import DonorDashboardPage from './pages/DonorDashboardPage';
 import PatientDashboardPage from './pages/PatientDashboardPage';
 import HospitalDashboardPage from './pages/HospitalDashboardPage';
 import FindDonorsPage from './pages/FindDonorsPage';
+import HospitalsDirectoryPage from './pages/HospitalsDirectoryPage';
 import CreateRequestPage from './pages/CreateRequestPage';
 import EmergencyRequestsPage from './pages/EmergencyRequestsPage';
 import RequestDetailsPage from './pages/RequestDetailsPage';
@@ -27,6 +28,11 @@ import RequestManagementPage from './pages/RequestManagementPage';
 import SupportPage from './pages/SupportPage';
 import AIAssistantPage from './pages/AIAssistantPage';
 import ForgotPasswordPage from './pages/ForgotPasswordPage';
+
+function DashboardRedirect() {
+  const { getDashboardPath } = useAuth();
+  return <Navigate to={getDashboardPath()} replace />;
+}
 
 export default function App() {
   return (
@@ -44,10 +50,21 @@ export default function App() {
             <Route path="/login" element={<LoginPage />} />
             <Route path="/forgot-password" element={<ForgotPasswordPage />} />
             <Route path="/donors" element={<FindDonorsPage />} />
+            <Route path="/hospitals" element={<HospitalsDirectoryPage />} />
             <Route path="/requests" element={<EmergencyRequestsPage />} />
             <Route path="/requests/:id" element={<RequestDetailsPage />} />
             <Route path="/ai-assistant" element={<AIAssistantPage />} />
             <Route path="/support" element={<SupportPage />} />
+
+            {/* Generic Role Dashboard Redirect */}
+            <Route
+              path="/dashboard"
+              element={
+                <ProtectedRoute>
+                  <DashboardRedirect />
+                </ProtectedRoute>
+              }
+            />
 
             {/* Donor Routes */}
             <Route

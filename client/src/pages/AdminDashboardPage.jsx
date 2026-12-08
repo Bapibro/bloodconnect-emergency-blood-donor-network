@@ -77,6 +77,9 @@ export default function AdminDashboardPage() {
           </h1>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Link to="/support" className="btn-secondary">
+            Support Inbox
+          </Link>
           <Link to="/admin/users" className="btn-secondary">
             <Users className="h-4 w-4" />
             User Management

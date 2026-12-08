@@ -140,6 +140,15 @@ export default function RequestDetailsPage() {
     return list;
   }, [req, matchedDonors]);
 
+  const myResponse = useMemo(() => {
+    if (!user?._id || !Array.isArray(req?.responses)) return null;
+    return (
+      req.responses.find(
+        (resp) => String(resp.donor?._id || resp.donor) === String(user._id)
+      ) || null
+    );
+  }, [req?.responses, user?._id]);
+
   if (loading) {
     return (
       <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8">
@@ -162,14 +171,6 @@ export default function RequestDetailsPage() {
   const urg = URGENCY_STYLES[req.urgencyLevel] || URGENCY_STYLES.standard;
   const isOwnerOrAdmin = req.viewerPermissions?.isRequester || req.viewerPermissions?.isAdmin;
   const isActive = ['Pending', 'Matching Donors', 'Donor Responded'].includes(req.status);
-  const myResponse = useMemo(() => {
-    if (!user?._id || !Array.isArray(req?.responses)) return null;
-    return (
-      req.responses.find(
-        (resp) => String(resp.donor?._id || resp.donor) === String(user._id)
-      ) || null
-    );
-  }, [req?.responses, user?._id]);
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">

@@ -38,6 +38,11 @@ export default function Footer() {
                 </Link>
               </li>
               <li>
+                <Link to="/hospitals" className="hover:text-crimson">
+                  Hospital Directory
+                </Link>
+              </li>
+              <li>
                 <Link to="/requests" className="hover:text-crimson">
                   Emergency Requests
                 </Link>

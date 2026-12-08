@@ -121,13 +121,15 @@ export default function RequestManagementPage() {
                         <p className="text-slate-500">{r.city}</p>
                       </td>
                       <td className="px-6 py-4">
-                        <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${urg.badge}`}>
+                        <span
+                          className={`inline-block whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ${urg.badge}`}
+                        >
                           {urg.label}
                         </span>
                       </td>
                       <td className="px-6 py-4">
                         <span
-                          className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                          className={`inline-block whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                             STATUS_STYLES[r.status] || ''
                           }`}
                         >

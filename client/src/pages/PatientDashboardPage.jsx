@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Activity, CheckCircle2, PlusCircle, Search, XCircle } from 'lucide-react';
+import { Activity, CheckCircle2, PlusCircle, Search, Trash2, XCircle } from 'lucide-react';
 import api from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { COMPONENT_LABEL_MAP, STATUS_STYLES, URGENCY_STYLES, formatDate } from '../utils/constants';
@@ -11,6 +11,8 @@ export default function PatientDashboardPage() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [confirmCancelId, setConfirmCancelId] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState('');
 
   const loadDashboard = useCallback(async () => {
     try {
@@ -30,6 +32,17 @@ export default function PatientDashboardPage() {
   const handleStatusChange = async (requestId, status) => {
     try {
       await api.patch(`/requests/${requestId}/status`, { status });
+      setConfirmCancelId('');
+      await loadDashboard();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleDeleteRequest = async (requestId) => {
+    try {
+      await api.delete(`/requests/${requestId}`);
+      setConfirmDeleteId('');
       await loadDashboard();
     } catch (err) {
       setError(err.message);
@@ -171,15 +184,69 @@ export default function PatientDashboardPage() {
                           <CheckCircle2 className="h-3.5 w-3.5 text-emerald-clinical" />
                           Mark Fulfilled
                         </button>
+                        {confirmCancelId === req._id ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs">
+                            <span className="font-semibold text-amber-900">Cancel request?</span>
+                            <button
+                              type="button"
+                              onClick={() => handleStatusChange(req._id, 'Cancelled')}
+                              className="rounded bg-amber-600 px-2 py-0.5 font-semibold text-white hover:bg-amber-700"
+                            >
+                              Yes
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmCancelId('')}
+                              className="rounded border border-slate-300 bg-white px-2 py-0.5 font-semibold text-slate-700"
+                            >
+                              No
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteId('');
+                              setConfirmCancelId(req._id);
+                            }}
+                            className="btn-danger-outline py-2 text-xs"
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                            Cancel Request
+                          </button>
+                        )}
+                      </>
+                    )}
+                    {confirmDeleteId === req._id ? (
+                      <span className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs">
+                        <span className="font-semibold text-red-800">Delete permanently?</span>
                         <button
                           type="button"
-                          onClick={() => handleStatusChange(req._id, 'Cancelled')}
-                          className="btn-danger-outline py-2 text-xs"
+                          onClick={() => handleDeleteRequest(req._id)}
+                          className="rounded bg-red-600 px-2 py-0.5 font-semibold text-white hover:bg-red-700"
                         >
-                          <XCircle className="h-3.5 w-3.5" />
-                          Cancel Request
+                          Confirm
                         </button>
-                      </>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId('')}
+                          className="rounded border border-slate-300 bg-white px-2 py-0.5 font-semibold text-slate-700"
+                        >
+                          Cancel
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmCancelId('');
+                          setConfirmDeleteId(req._id);
+                        }}
+                        className="ml-auto inline-flex items-center gap-1.5 rounded-xl border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Delete
+                      </button>
                     )}
                   </div>
                 </div>

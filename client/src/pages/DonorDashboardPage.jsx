@@ -230,9 +230,23 @@ export default function DonorDashboardPage() {
                           </p>
                         </div>
                       </div>
-                      <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${urg.badge}`}>
-                        {urg.label}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {req.myResponse && (
+                          <span
+                            className={`rounded-full px-2.5 py-1 text-xs font-semibold capitalize ${
+                              req.myResponse.status === 'accepted' ||
+                              req.myResponse.status === 'completed'
+                                ? 'border border-emerald-200 bg-emerald-50 text-emerald-700'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            You responded: {req.myResponse.status}
+                          </span>
+                        )}
+                        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${urg.badge}`}>
+                          {urg.label}
+                        </span>
+                      </div>
                     </div>
 
                     <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-slate-600">

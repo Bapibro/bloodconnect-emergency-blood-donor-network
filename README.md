@@ -31,7 +31,10 @@ BloodConnect is a full-stack emergency healthcare coordination platform connecti
 - **Backend:** Node.js, Express.js, `@supabase/supabase-js`, Socket.IO, Zod, Helmet, Express Rate Limit, Nodemailer
 - **Database:** Supabase PostgreSQL (`supabase/migrations/001_initial_schema.sql`; `@electric-sql/pglite` for zero-setup local tests/demo)
 - **Authentication & Security:** JWT (`jsonwebtoken`), `bcryptjs`, Role-Based Access Control (RBAC), CORS allowlist, PostgreSQL Row Level Security (RLS)
-- **Deployment Target:** Vercel (Frontend) + Render (Backend) + Supabase (PostgreSQL)
+- **Live Cloud Deployment:**
+  - **Frontend (Vercel):** https://bloodconnect-gold.vercel.app
+  - **Backend API (Render):** https://bloodconnect-api-n8vn.onrender.com
+  - **Database:** Supabase PostgreSQL (`supabase/migrations/001_initial_schema.sql`)
 
 ---
 

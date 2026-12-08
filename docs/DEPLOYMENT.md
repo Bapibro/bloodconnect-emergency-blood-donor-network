@@ -1,7 +1,10 @@
 # BloodConnect — Production Deployment Guide (Supabase + Render + Vercel)
 
 **Student:** Saurabh Mukherjee (`BT240114CS`)  
-**Stack:** React + Vite (Vercel) | Node.js + Express + Socket.IO (Render) | Supabase PostgreSQL
+**Stack:** React + Vite (Vercel) | Node.js + Express + Socket.IO (Render) | Supabase PostgreSQL  
+**Verified Production URLs:**
+- **Frontend (Vercel):** https://bloodconnect-gold.vercel.app
+- **Backend API (Render):** https://bloodconnect-api-n8vn.onrender.com (`GET /api/health`)
 
 ---
 

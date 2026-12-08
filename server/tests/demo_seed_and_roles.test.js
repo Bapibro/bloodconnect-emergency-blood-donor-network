@@ -1,25 +1,22 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import request from 'supertest';
-import mongoose from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createApp } from '../src/app.js';
+import { connectDatabase, disconnectDatabase } from '../src/db/supabaseClient.js';
 import { ensureDemoSeed } from '../src/seed/seedDemo.js';
 
-describe('BloodConnect Demo Seed & Role Endpoints Verification', () => {
-  let mongod;
+describe('BloodConnect Demo Seed & Role Endpoints Verification (PostgreSQL)', () => {
   let app;
 
   before(async () => {
-    mongod = await MongoMemoryServer.create();
-    await mongoose.connect(mongod.getUri());
+    process.env.USE_PGLITE = 'true';
+    await connectDatabase();
     await ensureDemoSeed();
     app = createApp();
   });
 
   after(async () => {
-    await mongoose.disconnect();
-    if (mongod) await mongod.stop();
+    await disconnectDatabase();
   });
 
   it('allows all four roles to log in and access their dedicated dashboards', async () => {

@@ -33,8 +33,18 @@ export const env = {
   ),
   allowedOrigins,
   allowVercelPreviews: process.env.ALLOW_VERCEL_PREVIEWS === 'true',
-  mongodbUri: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/bloodconnect',
-  useMemoryDb: process.env.USE_MEMORY_DB === 'true',
+
+  // Supabase PostgreSQL configuration (server-side only; never expose service role key to client)
+  supabaseUrl: (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, ''),
+  supabaseServiceRoleKey: (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim(),
+  supabaseAnonKey: (process.env.SUPABASE_ANON_KEY || '').trim(),
+
+  // Local PostgreSQL (PGlite WASM) mode for automated tests & zero-setup local dev
+  usePglite:
+    process.env.USE_PGLITE === 'true' ||
+    process.env.USE_MEMORY_DB === 'true' ||
+    (!process.env.SUPABASE_URL && process.env.NODE_ENV !== 'production'),
+
   seedDemoData: process.env.SEED_DEMO_DATA === 'true',
   jwtSecret: process.env.JWT_SECRET || 'bloodconnect-dev-only-secret-change-in-production',
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',

@@ -42,15 +42,15 @@ export const STATUS_STYLES = {
 };
 
 export const CITIES = [
-  { name: 'New Delhi', lat: 28.6139, lng: 77.209 },
+  { name: 'Nagpur', lat: 21.1458, lng: 79.0882 },
+  { name: 'Pune', lat: 18.5204, lng: 73.8567 },
   { name: 'Mumbai', lat: 19.076, lng: 72.8777 },
   { name: 'Bengaluru', lat: 12.9716, lng: 77.5946 },
   { name: 'Hyderabad', lat: 17.385, lng: 78.4867 },
   { name: 'Chennai', lat: 13.0827, lng: 80.2707 },
   { name: 'Kolkata', lat: 22.5726, lng: 88.3639 },
-  { name: 'Pune', lat: 18.5204, lng: 73.8567 },
-  { name: 'Noida', lat: 28.5355, lng: 77.391 },
-  { name: 'Gurugram', lat: 28.4595, lng: 77.0266 },
+  { name: 'New Delhi', lat: 28.6139, lng: 77.209 },
+  { name: 'Nashik', lat: 19.9975, lng: 73.7898 },
   { name: 'Jaipur', lat: 26.9124, lng: 75.7873 },
 ];
 

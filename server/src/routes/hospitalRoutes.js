@@ -1,11 +1,11 @@
 import express from 'express';
 import { z } from 'zod';
+import { getSupabase, throwIfDbError } from '../db/supabaseClient.js';
+import { serializeHospital } from '../db/serializers.js';
+import { hydrateBloodRequests } from '../repositories/requestHydrator.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
-import { Hospital } from '../models/Hospital.js';
-import { BloodRequest } from '../models/BloodRequest.js';
-import { User } from '../models/User.js';
-import { toGeoPoint } from '../utils/geo.js';
+import { resolveCoordinates } from '../utils/geo.js';
 
 const router = express.Router();
 
@@ -31,22 +31,41 @@ const updateHospitalSchema = z.object({
 // Public directory of verified hospitals
 router.get('/', async (req, res, next) => {
   try {
+    const supabase = getSupabase();
     const { city = '' } = req.query;
-    const filter = { verificationStatus: 'verified' };
+
+    let query = supabase
+      .from('hospitals')
+      .select('*')
+      .eq('verification_status', 'verified')
+      .order('hospital_name', { ascending: true });
+
     if (city) {
-      filter['location.city'] = new RegExp(city.trim(), 'i');
+      query = query.ilike('city', `%${city.trim()}%`);
     }
-    const hospitals = await Hospital.find(filter)
-      .select('hospitalName hospitalType emergencyDeskPhone hasBloodBank location verificationStatus')
-      .sort({ hospitalName: 1 })
-      .lean();
-    res.json({ hospitals });
+
+    const { data: rows, error } = await query;
+    throwIfDbError(error);
+
+    res.json({
+      hospitals: (rows || []).map((r) => {
+        const h = serializeHospital(r);
+        return {
+          _id: h._id,
+          hospitalName: h.hospitalName,
+          hospitalType: h.hospitalType,
+          emergencyDeskPhone: h.emergencyDeskPhone,
+          hasBloodBank: h.hasBloodBank,
+          location: h.location,
+          verificationStatus: h.verificationStatus,
+        };
+      }),
+    });
   } catch (err) {
     next(err);
   }
 });
 
-// Create or upsert hospital profile for an authenticated hospital account
 router.post(
   '/',
   authenticate,
@@ -72,39 +91,68 @@ router.post(
   ),
   async (req, res, next) => {
     try {
+      const supabase = getSupabase();
       const data = req.body;
-      const existing = await Hospital.findOne({ user: req.user._id });
-      const geo = toGeoPoint({
+      const coords = resolveCoordinates({
         lat: data.location.lat,
         lng: data.location.lng,
         city: data.location.city,
       });
 
+      const { data: existing } = await supabase
+        .from('hospitals')
+        .select('*')
+        .eq('user_id', req.user._id)
+        .maybeSingle();
+
       if (existing) {
-        existing.hospitalName = data.hospitalName;
-        existing.hospitalType = data.hospitalType;
-        existing.contactEmail = data.contactEmail || req.user.email;
-        existing.contactPhone = data.contactPhone;
-        existing.emergencyDeskPhone = data.emergencyDeskPhone || data.contactPhone;
-        existing.hasBloodBank = data.hasBloodBank ?? true;
-        existing.location = { ...data.location, coordinates: geo };
-        await existing.save();
-        return res.json({ hospital: existing });
+        const { data: updated, error: updErr } = await supabase
+          .from('hospitals')
+          .update({
+            hospital_name: data.hospitalName,
+            hospital_type: data.hospitalType,
+            contact_email: data.contactEmail || req.user.email,
+            contact_phone: data.contactPhone,
+            emergency_desk_phone: data.emergencyDeskPhone || data.contactPhone,
+            has_blood_bank: data.hasBloodBank ?? true,
+            address: data.location.address,
+            area: data.location.area || '',
+            city: data.location.city,
+            state: data.location.state || '',
+            lat: coords.lat,
+            lng: coords.lng,
+          })
+          .eq('id', existing.id)
+          .select('*')
+          .single();
+        throwIfDbError(updErr);
+        return res.json({ hospital: serializeHospital(updated) });
       }
 
-      const created = await Hospital.create({
-        user: req.user._id,
-        hospitalName: data.hospitalName,
-        registrationNumber: data.registrationNumber,
-        hospitalType: data.hospitalType,
-        verificationStatus: 'pending',
-        contactEmail: data.contactEmail || req.user.email,
-        contactPhone: data.contactPhone,
-        emergencyDeskPhone: data.emergencyDeskPhone || data.contactPhone,
-        hasBloodBank: data.hasBloodBank ?? true,
-        location: { ...data.location, coordinates: geo },
-      });
-      res.status(201).json({ hospital: created });
+      const { data: created, error: insErr } = await supabase
+        .from('hospitals')
+        .insert({
+          user_id: req.user._id,
+          hospital_name: data.hospitalName,
+          registration_number: data.registrationNumber,
+          hospital_type: data.hospitalType,
+          verification_status: 'pending',
+          contact_email: data.contactEmail || req.user.email,
+          contact_phone: data.contactPhone,
+          emergency_desk_phone: data.emergencyDeskPhone || data.contactPhone,
+          has_blood_bank: data.hasBloodBank ?? true,
+          address: data.location.address,
+          area: data.location.area || '',
+          city: data.location.city,
+          state: data.location.state || '',
+          lat: coords.lat,
+          lng: coords.lng,
+        })
+        .select('*')
+        .single();
+
+      throwIfDbError(insErr);
+      res.status(201).json({ hospital: serializeHospital(created) });
     } catch (err) {
       next(err);
     }
@@ -113,8 +161,15 @@ router.post(
 
 async function getHospitalProfileHandler(req, res, next) {
   try {
-    const hospital = await Hospital.findOne({ user: req.user._id });
-    if (!hospital) {
+    const supabase = getSupabase();
+    const { data: row, error } = await supabase
+      .from('hospitals')
+      .select('*')
+      .eq('user_id', req.user._id)
+      .maybeSingle();
+    throwIfDbError(error);
+
+    if (!row) {
       return res.status(404).json({ error: 'Hospital profile not found.' });
     }
     res.json({
@@ -125,7 +180,7 @@ async function getHospitalProfileHandler(req, res, next) {
         phone: req.user.phone,
         role: req.user.role,
       },
-      hospital,
+      hospital: serializeHospital(row),
     });
   } catch (err) {
     next(err);
@@ -142,39 +197,59 @@ router.put(
   validateBody(updateHospitalSchema),
   async (req, res, next) => {
     try {
+      const supabase = getSupabase();
       const data = req.body;
-      const hospital = await Hospital.findOne({ user: req.user._id });
-      if (!hospital) {
+
+      const { data: existing, error: findErr } = await supabase
+        .from('hospitals')
+        .select('*')
+        .eq('user_id', req.user._id)
+        .maybeSingle();
+      throwIfDbError(findErr);
+
+      if (!existing) {
         return res.status(404).json({ error: 'Hospital profile not found.' });
       }
 
-      if (data.hospitalName) hospital.hospitalName = data.hospitalName;
-      if (data.hospitalType) hospital.hospitalType = data.hospitalType;
-      if (data.contactEmail) hospital.contactEmail = data.contactEmail;
+      const updates = {};
+      if (data.hospitalName) updates.hospital_name = data.hospitalName;
+      if (data.hospitalType) updates.hospital_type = data.hospitalType;
+      if (data.contactEmail) updates.contact_email = data.contactEmail;
       if (data.contactPhone) {
-        hospital.contactPhone = data.contactPhone;
-        await User.findByIdAndUpdate(req.user._id, { phone: data.contactPhone });
+        updates.contact_phone = data.contactPhone;
+        await supabase.from('users').update({ phone: data.contactPhone }).eq('id', req.user._id);
       }
       if (data.emergencyDeskPhone !== undefined) {
-        hospital.emergencyDeskPhone = data.emergencyDeskPhone;
+        updates.emergency_desk_phone = data.emergencyDeskPhone;
       }
-      if (data.hasBloodBank !== undefined) hospital.hasBloodBank = data.hasBloodBank;
+      if (data.hasBloodBank !== undefined) updates.has_blood_bank = data.hasBloodBank;
       if (data.location) {
-        hospital.location = {
-          address: data.location.address,
-          area: data.location.area ?? hospital.location.area,
+        const coords = resolveCoordinates({
+          lat: data.location.lat,
+          lng: data.location.lng,
           city: data.location.city,
-          state: data.location.state ?? hospital.location.state,
-          coordinates: toGeoPoint({
-            lat: data.location.lat,
-            lng: data.location.lng,
-            city: data.location.city,
-          }),
-        };
+        });
+        updates.address = data.location.address;
+        updates.area = data.location.area ?? existing.area;
+        updates.city = data.location.city;
+        updates.state = data.location.state ?? existing.state;
+        updates.lat = coords.lat;
+        updates.lng = coords.lng;
       }
 
-      await hospital.save();
-      res.json({ hospital });
+      let saved = existing;
+      if (Object.keys(updates).length > 0) {
+        const { data: updRow, error: updErr } = await supabase
+          .from('hospitals')
+          .update(updates)
+          .eq('id', existing.id)
+          .select('*')
+          .single();
+        throwIfDbError(updErr);
+        saved = updRow;
+      }
+
+      res.json({ hospital: serializeHospital(saved) });
     } catch (err) {
       next(err);
     }
@@ -183,15 +258,26 @@ router.put(
 
 router.get('/me/dashboard', authenticate, authorize('hospital'), async (req, res, next) => {
   try {
-    const hospital = await Hospital.findOne({ user: req.user._id });
-    if (!hospital) {
+    const supabase = getSupabase();
+    const { data: hospRow, error: hErr } = await supabase
+      .from('hospitals')
+      .select('*')
+      .eq('user_id', req.user._id)
+      .maybeSingle();
+    throwIfDbError(hErr);
+
+    if (!hospRow) {
       return res.status(404).json({ error: 'Hospital profile not found.' });
     }
 
-    const requests = await BloodRequest.find({ requester: req.user._id })
-      .populate('responses.donor', 'name')
-      .sort({ createdAt: -1 })
-      .lean();
+    const { data: reqRows, error: reqErr } = await supabase
+      .from('blood_requests')
+      .select('*')
+      .eq('requester_id', req.user._id)
+      .order('created_at', { ascending: false });
+    throwIfDbError(reqErr);
+
+    const requests = await hydrateBloodRequests(reqRows || []);
 
     const activeCount = requests.filter((r) =>
       ['Pending', 'Matching Donors', 'Donor Responded'].includes(r.status)
@@ -208,7 +294,7 @@ router.get('/me/dashboard', authenticate, authorize('hospital'), async (req, res
     );
 
     res.json({
-      hospital,
+      hospital: serializeHospital(hospRow),
       stats: {
         totalRequests: requests.length,
         activeCount,

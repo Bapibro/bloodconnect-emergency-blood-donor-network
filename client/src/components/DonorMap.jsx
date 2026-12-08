@@ -6,8 +6,8 @@ import L from 'leaflet';
  * Uses vector circleMarkers so no external marker PNG assets can 404.
  */
 export default function DonorMap({
-  center = [28.6139, 77.209],
-  zoom = 11,
+  center = [21.1458, 79.0882],
+  zoom = 12,
   markers = [],
   heightClass = 'h-80',
 }) {
@@ -56,6 +56,8 @@ export default function DonorMap({
       const color =
         m.type === 'request'
           ? '#D62839'
+          : m.type === 'facility'
+          ? '#2563EB'
           : m.type === 'origin'
           ? '#172033'
           : '#16A36A';

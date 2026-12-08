@@ -1,7 +1,7 @@
 import nodemailer from 'nodemailer';
 import { env } from '../config/env.js';
-import { Notification } from '../models/Notification.js';
-import { User } from '../models/User.js';
+import { getSupabase } from '../db/supabaseClient.js';
+import { serializeNotification } from '../db/serializers.js';
 
 let ioInstance = null;
 let mailTransporter = null;
@@ -30,10 +30,6 @@ function getMailTransporter() {
   return mailTransporter;
 }
 
-/**
- * Sends an in-app notification, emits Socket.IO event if connected,
- * and dispatches email if SMTP is configured. Keeps SMS/Push hooks ready.
- */
 export async function createNotification({
   recipientId,
   type,
@@ -42,13 +38,19 @@ export async function createNotification({
   relatedRequest = null,
   sendEmail = false,
 }) {
+  const supabase = getSupabase();
   let emailSent = false;
 
   if (sendEmail) {
     const transporter = getMailTransporter();
     if (transporter) {
       try {
-        const user = await User.findById(recipientId).select('email name');
+        const { data: user } = await supabase
+          .from('users')
+          .select('email, name')
+          .eq('id', recipientId)
+          .maybeSingle();
+
         if (user?.email) {
           await transporter.sendMail({
             from: env.smtp.from,
@@ -64,22 +66,30 @@ export async function createNotification({
     }
   }
 
-  const notification = await Notification.create({
-    recipient: recipientId,
-    type,
-    title,
-    message,
-    relatedRequest,
-    channels: {
-      inApp: true,
-      emailSent,
-      smsReady: true,
-      pushReady: true,
-    },
-  });
+  const { data: inserted, error } = await supabase
+    .from('notifications')
+    .insert({
+      recipient_id: recipientId,
+      type,
+      title,
+      message,
+      related_request_id: relatedRequest || null,
+      in_app: true,
+      email_sent: emailSent,
+      sms_ready: true,
+      push_ready: true,
+    })
+    .select('*')
+    .single();
+
+  if (error) {
+    throw new Error(`Failed to create notification: ${error.message}`);
+  }
+
+  const notification = serializeNotification(inserted);
 
   if (ioInstance) {
-    ioInstance.to(`user:${recipientId.toString()}`).emit('notification:new', notification);
+    ioInstance.to(`user:${String(recipientId)}`).emit('notification:new', notification);
   }
 
   return notification;
@@ -87,25 +97,34 @@ export async function createNotification({
 
 export async function createBulkNotifications(items = []) {
   if (!items.length) return [];
-  const created = await Notification.insertMany(
-    items.map((item) => ({
-      recipient: item.recipientId,
-      type: item.type,
-      title: item.title,
-      message: item.message,
-      relatedRequest: item.relatedRequest || null,
-      channels: {
-        inApp: true,
-        emailSent: false,
-        smsReady: true,
-        pushReady: true,
-      },
-    }))
-  );
+  const supabase = getSupabase();
+
+  const rows = items.map((item) => ({
+    recipient_id: item.recipientId,
+    type: item.type,
+    title: item.title,
+    message: item.message,
+    related_request_id: item.relatedRequest || null,
+    in_app: true,
+    email_sent: false,
+    sms_ready: true,
+    push_ready: true,
+  }));
+
+  const { data: inserted, error } = await supabase
+    .from('notifications')
+    .insert(rows)
+    .select('*');
+
+  if (error) {
+    throw new Error(`Failed to create bulk notifications: ${error.message}`);
+  }
+
+  const created = (inserted || []).map((row) => serializeNotification(row));
 
   if (ioInstance) {
     for (const notif of created) {
-      ioInstance.to(`user:${notif.recipient.toString()}`).emit('notification:new', notif);
+      ioInstance.to(`user:${String(notif.recipient)}`).emit('notification:new', notif);
     }
   }
 

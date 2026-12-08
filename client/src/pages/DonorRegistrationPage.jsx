@@ -17,10 +17,10 @@ export default function DonorRegistrationPage() {
     age: '24',
     weightKg: '62',
     bloodGroup: 'O+',
-    city: 'New Delhi',
+    city: 'Nagpur',
     area: '',
     address: '',
-    state: '',
+    state: 'Maharashtra',
     lat: '',
     lng: '',
     lastDonationDate: '',
@@ -243,7 +243,7 @@ export default function DonorRegistrationPage() {
                 type="text"
                 value={form.area}
                 onChange={(e) => setForm({ ...form, area: e.target.value })}
-                placeholder="e.g., Saket, Indiranagar"
+                placeholder="e.g., Sitabuldi, Dharampeth"
                 className="input-field"
               />
             </div>
@@ -253,7 +253,7 @@ export default function DonorRegistrationPage() {
                 type="text"
                 value={form.state}
                 onChange={(e) => setForm({ ...form, state: e.target.value })}
-                placeholder="e.g., Delhi"
+                placeholder="e.g., Maharashtra"
                 className="input-field"
               />
             </div>

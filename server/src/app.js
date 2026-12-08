@@ -2,8 +2,8 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
-import mongoose from 'mongoose';
 import { env } from './config/env.js';
+import { checkDatabaseHealth } from './db/supabaseClient.js';
 import authRoutes from './routes/authRoutes.js';
 import donorRoutes from './routes/donorRoutes.js';
 import patientRoutes from './routes/patientRoutes.js';
@@ -17,10 +17,10 @@ import matchingRoutes from './routes/matchingRoutes.js';
 import aiRoutes from './routes/aiRoutes.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { BLOOD_GROUPS, COMPONENT_TYPES, getCompatibilitySummary } from './utils/bloodCompatibility.js';
-import { CITY_COORDINATES } from './utils/geo.js';
+import { CITY_COORDINATES, VERIFIED_NAGPUR_BLOOD_BANKS } from './utils/geo.js';
 
 export function isOriginAllowed(origin) {
-  if (!origin) return true; // Non-browser tools, curl, health checks
+  if (!origin) return true;
   const normalized = origin.replace(/\/+$/, '');
   if (env.allowedOrigins.includes(normalized)) return true;
   if (env.allowVercelPreviews && /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(normalized)) {
@@ -66,13 +66,14 @@ export function createApp() {
   app.use('/api', apiLimiter);
   app.use('/api/auth', authLimiter);
 
-  app.get('/api/health', (_req, res) => {
-    const dbConnected = mongoose.connection.readyState === 1;
+  app.get('/api/health', async (_req, res) => {
+    const dbConnected = await checkDatabaseHealth();
     res.json({
-      status: 'ok',
+      status: dbConnected ? 'ok' : 'degraded',
       service: 'BloodConnect API',
       environment: env.nodeEnv,
       database: dbConnected ? 'connected' : 'disconnected',
+      dbEngine: env.usePglite ? 'postgresql-pglite' : 'supabase-postgresql',
       timestamp: new Date().toISOString(),
       demoSeedEnabled: env.seedDemoData,
     });
@@ -94,6 +95,14 @@ export function createApp() {
       return acc;
     }, []);
     res.json({ cities });
+  });
+
+  app.get('/api/reference/nagpur-blood-banks', (_req, res) => {
+    res.json({
+      city: 'Nagpur, Maharashtra, India',
+      note: 'Public directory information only. Verify live blood unit stock directly with the blood bank or via eraktkosh.in.',
+      bloodBanks: VERIFIED_NAGPUR_BLOOD_BANKS,
+    });
   });
 
   app.use('/api/auth', authRoutes);

@@ -1,29 +1,25 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import request from 'supertest';
-import mongoose from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import bcrypt from 'bcryptjs';
 import { createApp } from '../src/app.js';
+import { connectDatabase, disconnectDatabase, getSupabase } from '../src/db/supabaseClient.js';
 import {
   getCompatibleDonorGroups,
   isDonorCompatible,
 } from '../src/utils/bloodCompatibility.js';
-import { User } from '../src/models/User.js';
-import bcrypt from 'bcryptjs';
 
-describe('BloodConnect Compatibility Rules & API Integration', () => {
-  let mongod;
+describe('BloodConnect Compatibility Rules & API Integration (PostgreSQL)', () => {
   let app;
 
   before(async () => {
-    mongod = await MongoMemoryServer.create();
-    await mongoose.connect(mongod.getUri());
+    process.env.USE_PGLITE = 'true';
+    await connectDatabase();
     app = createApp();
   });
 
   after(async () => {
-    await mongoose.disconnect();
-    if (mongod) await mongod.stop();
+    await disconnectDatabase();
   });
 
   describe('Medical Blood Compatibility Engine (RBC vs Plasma vs Whole Blood)', () => {
@@ -35,10 +31,8 @@ describe('BloodConnect Compatibility Rules & API Integration', () => {
     });
 
     it('distinguishes Plasma compatibility from RBC compatibility (AB universal plasma donor, O universal plasma recipient)', () => {
-      // AB+ recipient can ONLY receive AB plasma, NOT O- plasma
       assert.deepEqual(getCompatibleDonorGroups('AB+', 'plasma'), ['AB+', 'AB-']);
       assert.equal(isDonorCompatible('O-', 'AB+', 'plasma'), false);
-      // O- recipient can receive plasma from any ABO group
       assert.equal(getCompatibleDonorGroups('O-', 'plasma').length, 8);
       assert.equal(isDonorCompatible('AB+', 'O-', 'plasma'), true);
     });
@@ -65,8 +59,8 @@ describe('BloodConnect Compatibility Rules & API Integration', () => {
         age: 25,
         weightKg: 68,
         bloodGroup: 'O-',
-        city: 'New Delhi',
-        area: 'Saket',
+        city: 'Nagpur',
+        area: 'Sitabuldi',
       });
       assert.equal(donorRes.status, 201);
       assert.ok(donorRes.body.token);
@@ -78,20 +72,23 @@ describe('BloodConnect Compatibility Rules & API Integration', () => {
         password: 'Password@123',
         phone: '+91-99999-22222',
         role: 'patient',
-        city: 'New Delhi',
+        city: 'Nagpur',
       });
       assert.equal(patientRes.status, 201);
       patientToken = patientRes.body.token;
 
-      const adminUser = await User.create({
+      const supabase = getSupabase();
+      const { error: adminInsErr } = await supabase.from('users').insert({
         name: 'Test Admin',
         email: 'admin.test@example.com',
-        passwordHash: await bcrypt.hash('Admin@12345', 10),
+        password_hash: await bcrypt.hash('Admin@12345', 10),
         phone: '+91-99999-00000',
         role: 'admin',
       });
+      assert.equal(adminInsErr, null);
+
       const adminLogin = await request(app).post('/api/auth/login').send({
-        email: adminUser.email,
+        email: 'admin.test@example.com',
         password: 'Admin@12345',
       });
       assert.equal(adminLogin.status, 200);
@@ -99,7 +96,9 @@ describe('BloodConnect Compatibility Rules & API Integration', () => {
     });
 
     it('protects donor phone & email in smart matching search results', async () => {
-      const searchRes = await request(app).get('/api/donors/search?bloodGroup=A%2B&componentType=rbc&city=New%20Delhi');
+      const searchRes = await request(app).get(
+        '/api/donors/search?bloodGroup=A%2B&componentType=rbc&city=Nagpur'
+      );
       assert.equal(searchRes.status, 200);
       assert.equal(searchRes.body.donors.length, 1);
       const donor = searchRes.body.donors[0];
@@ -118,9 +117,9 @@ describe('BloodConnect Compatibility Rules & API Integration', () => {
           bloodGroup: 'A+',
           componentType: 'rbc',
           unitsRequired: 1,
-          hospitalName: 'AIIMS Delhi',
-          hospitalAddress: 'Ansari Nagar',
-          city: 'New Delhi',
+          hospitalName: 'Demo Medical Center',
+          hospitalAddress: 'Medical Square',
+          city: 'Nagpur',
           requiredByDate: new Date(Date.now() + 86400000).toISOString(),
           urgencyLevel: 'critical',
           contactName: 'Test Patient',
@@ -131,14 +130,12 @@ describe('BloodConnect Compatibility Rules & API Integration', () => {
       assert.equal(createRes.body.request.status, 'Matching Donors');
       requestId = createRes.body.request._id;
 
-      // Donor sees notification
       const notifRes = await request(app)
         .get('/api/notifications')
         .set('Authorization', `Bearer ${donorToken}`);
       assert.equal(notifRes.status, 200);
       assert.ok(notifRes.body.unreadCount >= 1);
 
-      // Donor accepts WITH contact sharing consent
       const respRes = await request(app)
         .post(`/api/requests/${requestId}/respond`)
         .set('Authorization', `Bearer ${donorToken}`)
@@ -150,7 +147,6 @@ describe('BloodConnect Compatibility Rules & API Integration', () => {
       assert.equal(respRes.status, 200);
       assert.equal(respRes.body.request.status, 'Donor Responded');
 
-      // Patient now sees donor phone because consentToShareContact is true
       const detailRes = await request(app)
         .get(`/api/requests/${requestId}`)
         .set('Authorization', `Bearer ${patientToken}`);

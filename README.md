@@ -28,10 +28,10 @@ BloodConnect is a full-stack emergency healthcare coordination platform connecti
 ## Technology Stack
 
 - **Frontend:** React 18, Vite, Tailwind CSS, React Router v7, Lucide React, Recharts, Leaflet (OpenStreetMap), Socket.IO Client, Axios
-- **Backend:** Node.js, Express.js, Mongoose, Socket.IO, Zod, Helmet, Express Rate Limit, Nodemailer
-- **Database:** MongoDB / MongoDB Atlas (`mongodb-memory-server` optional for local zero-setup demo)
-- **Authentication & Security:** JWT (`jsonwebtoken`), `bcryptjs`, Role-Based Access Control (RBAC), CORS allowlist
-- **Deployment Target:** Vercel (Frontend) + Render (Backend) + MongoDB Atlas (Database)
+- **Backend:** Node.js, Express.js, `@supabase/supabase-js`, Socket.IO, Zod, Helmet, Express Rate Limit, Nodemailer
+- **Database:** Supabase PostgreSQL (`supabase/migrations/001_initial_schema.sql`; `@electric-sql/pglite` for zero-setup local tests/demo)
+- **Authentication & Security:** JWT (`jsonwebtoken`), `bcryptjs`, Role-Based Access Control (RBAC), CORS allowlist, PostgreSQL Row Level Security (RLS)
+- **Deployment Target:** Vercel (Frontend) + Render (Backend) + Supabase (PostgreSQL)
 
 ---
 
@@ -40,7 +40,7 @@ BloodConnect is a full-stack emergency healthcare coordination platform connecti
 - [Architecture & Routes](docs/ARCHITECTURE.md)
 - [REST API Documentation](docs/API_DOCUMENTATION.md)
 - [Database Design](docs/DATABASE_DESIGN.md)
-- [Production Deployment Guide (Atlas + Render + Vercel)](docs/DEPLOYMENT.md)
+- [Production Deployment Guide (Supabase + Render + Vercel)](docs/DEPLOYMENT.md)
 - [Test Plan & Executed Cases (TC00–TC15)](docs/TEST_PLAN.md)
 - [AI Usage Log](docs/AI_USAGE_LOG.md)
 
@@ -54,7 +54,8 @@ Copy `server/.env.example` to `server/.env` and configure:
 PORT=5000
 NODE_ENV=development
 FRONTEND_URL=http://localhost:5173
-MONGODB_URI=mongodb://127.0.0.1:27017/bloodconnect
+SUPABASE_URL=https://your-project-ref.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
 JWT_SECRET=replace_with_strong_32_char_random_secret
 # Optional AI Key (rule-based fallback works automatically when blank)
 AI_PROVIDER=gemini
@@ -69,12 +70,12 @@ npm --prefix client install
 ```
 
 ### 3. Run Locally (`http://localhost:5173` & `http://localhost:5000`)
-With a running MongoDB instance:
+With a Supabase PostgreSQL project (after running `supabase/migrations/001_initial_schema.sql`):
 ```bash
 npm run seed   # optional demo dataset
 npm run dev
 ```
-Or without installing MongoDB locally (embedded MongoDB + demo dataset):
+Or without external Supabase credentials (embedded PostgreSQL via PGlite + Nagpur demo dataset):
 ```bash
 npm run dev:demo
 ```

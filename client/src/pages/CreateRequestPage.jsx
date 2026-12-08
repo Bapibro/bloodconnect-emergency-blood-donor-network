@@ -20,7 +20,7 @@ export default function CreateRequestPage() {
     unitsRequired: '1',
     hospitalName: profile?.hospitalName || '',
     hospitalAddress: profile?.location?.address || '',
-    city: searchParams.get('city') || profile?.location?.city || 'New Delhi',
+    city: searchParams.get('city') || profile?.location?.city || 'Nagpur',
     lat: '',
     lng: '',
     requiredByDate: defaultTomorrow,
@@ -203,7 +203,7 @@ export default function CreateRequestPage() {
                 required
                 value={form.hospitalName}
                 onChange={(e) => setForm({ ...form, hospitalName: e.target.value })}
-                placeholder="e.g., AIIMS Trauma Center"
+                placeholder="e.g., GMCH Nagpur or AIIMS Nagpur"
                 className="input-field"
               />
             </div>

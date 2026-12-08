@@ -1,17 +1,36 @@
 import express from 'express';
+import { getSupabase, throwIfDbError } from '../db/supabaseClient.js';
+import { serializeNotification } from '../db/serializers.js';
 import { authenticate } from '../middleware/auth.js';
-import { Notification } from '../models/Notification.js';
 
 const router = express.Router();
 
 router.get('/', authenticate, async (req, res, next) => {
   try {
-    const notifications = await Notification.find({ recipient: req.user._id })
-      .populate('relatedRequest', 'patientName bloodGroup status urgencyLevel hospitalName')
-      .sort({ createdAt: -1 })
-      .limit(100)
-      .lean();
+    const supabase = getSupabase();
+    const { data: rows, error } = await supabase
+      .from('notifications')
+      .select('*')
+      .eq('recipient_id', req.user._id)
+      .order('created_at', { ascending: false })
+      .limit(100);
+    throwIfDbError(error);
 
+    const requestIds = Array.from(
+      new Set((rows || []).map((n) => n.related_request_id).filter(Boolean))
+    );
+    let reqMap = {};
+    if (requestIds.length) {
+      const { data: reqRows } = await supabase
+        .from('blood_requests')
+        .select('id, patient_name, blood_group, status, urgency_level, hospital_name')
+        .in('id', requestIds);
+      reqMap = Object.fromEntries((reqRows || []).map((r) => [r.id, r]));
+    }
+
+    const notifications = (rows || []).map((n) =>
+      serializeNotification(n, n.related_request_id ? reqMap[n.related_request_id] : null)
+    );
     const unreadCount = notifications.filter((n) => !n.isRead).length;
     res.json({ notifications, unreadCount });
   } catch (err) {
@@ -21,15 +40,20 @@ router.get('/', authenticate, async (req, res, next) => {
 
 async function markReadHandler(req, res, next) {
   try {
-    const notif = await Notification.findOneAndUpdate(
-      { _id: req.params.id, recipient: req.user._id },
-      { isRead: true, readAt: new Date() },
-      { new: true }
-    );
-    if (!notif) {
+    const supabase = getSupabase();
+    const { data: row, error } = await supabase
+      .from('notifications')
+      .update({ is_read: true, read_at: new Date().toISOString() })
+      .eq('id', req.params.id)
+      .eq('recipient_id', req.user._id)
+      .select('*')
+      .maybeSingle();
+    throwIfDbError(error);
+
+    if (!row) {
       return res.status(404).json({ error: 'Notification not found.' });
     }
-    res.json({ notification: notif });
+    res.json({ notification: serializeNotification(row) });
   } catch (err) {
     next(err);
   }
@@ -40,10 +64,14 @@ router.put('/:id/read', authenticate, markReadHandler);
 
 router.patch('/read-all', authenticate, async (req, res, next) => {
   try {
-    await Notification.updateMany(
-      { recipient: req.user._id, isRead: false },
-      { isRead: true, readAt: new Date() }
-    );
+    const supabase = getSupabase();
+    const { error } = await supabase
+      .from('notifications')
+      .update({ is_read: true, read_at: new Date().toISOString() })
+      .eq('recipient_id', req.user._id)
+      .eq('is_read', false);
+    throwIfDbError(error);
+
     res.json({ message: 'All notifications marked as read.' });
   } catch (err) {
     next(err);

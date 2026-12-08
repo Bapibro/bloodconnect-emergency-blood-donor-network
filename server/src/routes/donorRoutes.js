@@ -1,11 +1,10 @@
 import express from 'express';
 import { z } from 'zod';
+import { getSupabase, throwIfDbError } from '../db/supabaseClient.js';
+import { serializeDonationRecord, serializeDonorProfile } from '../db/serializers.js';
+import { hydrateBloodRequests } from '../repositories/requestHydrator.js';
 import { authenticate, authorize, optionalAuthenticate } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
-import { DonorProfile } from '../models/DonorProfile.js';
-import { User } from '../models/User.js';
-import { BloodRequest } from '../models/BloodRequest.js';
-import { DonationRecord } from '../models/DonationRecord.js';
 import { findMatchingDonors } from '../services/matchingService.js';
 import {
   BLOOD_GROUPS,
@@ -13,7 +12,7 @@ import {
   evaluateDonorReadiness,
   getCompatibleDonorGroups,
 } from '../utils/bloodCompatibility.js';
-import { toGeoPoint } from '../utils/geo.js';
+import { resolveCoordinates } from '../utils/geo.js';
 
 const router = express.Router();
 
@@ -45,7 +44,6 @@ const updateDonorProfileSchema = z.object({
     .optional(),
 });
 
-// Public / authenticated smart donor search (privacy-preserving)
 async function searchDonorsHandler(req, res, next) {
   try {
     const {
@@ -90,13 +88,20 @@ async function searchDonorsHandler(req, res, next) {
 router.get('/', optionalAuthenticate, searchDonorsHandler);
 router.get('/search', optionalAuthenticate, searchDonorsHandler);
 
-// Get logged-in donor profile & profile completion score
 router.get('/me/profile', authenticate, authorize('donor'), async (req, res, next) => {
   try {
-    const profile = await DonorProfile.findOne({ user: req.user._id });
-    if (!profile) {
+    const supabase = getSupabase();
+    const { data: row, error } = await supabase
+      .from('donor_profiles')
+      .select('*')
+      .eq('user_id', req.user._id)
+      .maybeSingle();
+
+    throwIfDbError(error);
+    if (!row) {
       return res.status(404).json({ error: 'Donor profile not found.' });
     }
+    const profile = serializeDonorProfile(row);
     const readiness = evaluateDonorReadiness(profile);
     res.json({
       user: {
@@ -116,54 +121,93 @@ router.get('/me/profile', authenticate, authorize('donor'), async (req, res, nex
 
 async function updateDonorProfileHandler(req, res, next) {
   try {
+    const supabase = getSupabase();
     const data = req.body;
+
     if (data.name || data.phone) {
-      await User.findByIdAndUpdate(req.user._id, {
-        ...(data.name ? { name: data.name } : {}),
-        ...(data.phone ? { phone: data.phone } : {}),
-      });
+      const userUpdates = {};
+      if (data.name) userUpdates.name = data.name;
+      if (data.phone) userUpdates.phone = data.phone;
+      const { error: uErr } = await supabase
+        .from('users')
+        .update(userUpdates)
+        .eq('id', req.user._id);
+      throwIfDbError(uErr);
     }
 
-    const profile = await DonorProfile.findOne({ user: req.user._id });
-    if (!profile) {
+    const { data: existing, error: findErr } = await supabase
+      .from('donor_profiles')
+      .select('*')
+      .eq('user_id', req.user._id)
+      .maybeSingle();
+    throwIfDbError(findErr);
+
+    if (!existing) {
       return res.status(404).json({ error: 'Donor profile not found.' });
     }
 
-    if (data.age !== undefined) profile.age = data.age;
-    if (data.weightKg !== undefined) profile.weightKg = data.weightKg;
-    if (data.bloodGroup !== undefined) profile.bloodGroup = data.bloodGroup;
-    if (data.availabilityStatus !== undefined) profile.availabilityStatus = data.availabilityStatus;
-    if (data.lastDonationDate !== undefined) {
-      profile.lastDonationDate = data.lastDonationDate ? new Date(data.lastDonationDate) : null;
+    const updates = {};
+    if (data.age !== undefined) updates.age = data.age;
+    if (data.weightKg !== undefined) updates.weight_kg = data.weightKg;
+    if (data.bloodGroup !== undefined) updates.blood_group = data.bloodGroup;
+    if (data.availabilityStatus !== undefined) {
+      updates.availability_status = data.availabilityStatus;
     }
-    if (data.medicalNotes !== undefined) profile.medicalNotes = data.medicalNotes;
+    if (data.lastDonationDate !== undefined) {
+      updates.last_donation_date = data.lastDonationDate
+        ? new Date(data.lastDonationDate).toISOString()
+        : null;
+    }
+    if (data.medicalNotes !== undefined) updates.medical_notes = data.medicalNotes;
     if (data.contactPreferences) {
-      profile.contactPreferences = {
-        ...profile.contactPreferences.toObject(),
-        ...data.contactPreferences,
-      };
+      if (data.contactPreferences.allowPhone !== undefined) {
+        updates.allow_phone = data.contactPreferences.allowPhone;
+      }
+      if (data.contactPreferences.allowEmail !== undefined) {
+        updates.allow_email = data.contactPreferences.allowEmail;
+      }
+      if (data.contactPreferences.allowInApp !== undefined) {
+        updates.allow_in_app = data.contactPreferences.allowInApp;
+      }
     }
     if (data.location) {
-      profile.location = {
-        address: data.location.address ?? profile.location.address,
-        area: data.location.area ?? profile.location.area,
+      const coords = resolveCoordinates({
+        lat: data.location.lat,
+        lng: data.location.lng,
         city: data.location.city,
-        state: data.location.state ?? profile.location.state,
-        coordinates: toGeoPoint({
-          lat: data.location.lat,
-          lng: data.location.lng,
-          city: data.location.city,
-        }),
-      };
+      });
+      updates.address = data.location.address ?? existing.address;
+      updates.area = data.location.area ?? existing.area;
+      updates.city = data.location.city;
+      updates.state = data.location.state ?? existing.state;
+      updates.lat = coords.lat;
+      updates.lng = coords.lng;
     }
 
-    await profile.save();
-    const updatedUser = await User.findById(req.user._id);
+    let savedRow = existing;
+    if (Object.keys(updates).length > 0) {
+      const { data: updRow, error: updErr } = await supabase
+        .from('donor_profiles')
+        .update(updates)
+        .eq('id', existing.id)
+        .select('*')
+        .single();
+      throwIfDbError(updErr);
+      savedRow = updRow;
+    }
+
+    const { data: updatedUser } = await supabase
+      .from('users')
+      .select('id, name, email, phone, role')
+      .eq('id', req.user._id)
+      .single();
+
+    const profile = serializeDonorProfile(savedRow);
     const readiness = evaluateDonorReadiness(profile);
 
     res.json({
       user: {
-        _id: updatedUser._id,
+        _id: updatedUser.id,
         name: updatedUser.name,
         email: updatedUser.email,
         phone: updatedUser.phone,
@@ -194,19 +238,24 @@ router.put(
 
 async function updateAvailabilityHandler(req, res, next) {
   try {
+    const supabase = getSupabase();
     const { availabilityStatus } = z
       .object({ availabilityStatus: z.enum(['available', 'unavailable', 'cooldown']) })
       .parse(req.body);
 
-    const profile = await DonorProfile.findOneAndUpdate(
-      { user: req.user._id },
-      { availabilityStatus },
-      { new: true }
-    );
-    if (!profile) {
+    const { data: row, error } = await supabase
+      .from('donor_profiles')
+      .update({ availability_status: availabilityStatus })
+      .eq('user_id', req.user._id)
+      .select('*')
+      .maybeSingle();
+
+    throwIfDbError(error);
+    if (!row) {
       return res.status(404).json({ error: 'Donor profile not found.' });
     }
 
+    const profile = serializeDonorProfile(row);
     res.json({ profile, readiness: evaluateDonorReadiness(profile) });
   } catch (err) {
     next(err);
@@ -216,17 +265,23 @@ async function updateAvailabilityHandler(req, res, next) {
 router.patch('/me/availability', authenticate, authorize('donor'), updateAvailabilityHandler);
 router.put('/availability', authenticate, authorize('donor'), updateAvailabilityHandler);
 
-// Personalized Donor Dashboard
 router.get('/me/dashboard', authenticate, authorize('donor'), async (req, res, next) => {
   try {
-    const profile = await DonorProfile.findOne({ user: req.user._id });
-    if (!profile) {
+    const supabase = getSupabase();
+    const { data: dpRow, error: dpErr } = await supabase
+      .from('donor_profiles')
+      .select('*')
+      .eq('user_id', req.user._id)
+      .maybeSingle();
+    throwIfDbError(dpErr);
+
+    if (!dpRow) {
       return res.status(404).json({ error: 'Donor profile not found.' });
     }
 
+    const profile = serializeDonorProfile(dpRow);
     const readiness = evaluateDonorReadiness(profile);
 
-    // Calculate profile completion percentage
     const checks = [
       Boolean(req.user.name),
       Boolean(req.user.phone),
@@ -240,13 +295,15 @@ router.get('/me/dashboard', authenticate, authorize('donor'), async (req, res, n
     ];
     const profileCompletion = Math.round((checks.filter(Boolean).length / checks.length) * 100);
 
-    // Find active requests compatible with this donor's blood group
-    const activeRequests = await BloodRequest.find({
-      status: { $in: ['Pending', 'Matching Donors', 'Donor Responded'] },
-    })
-      .sort({ urgencyLevel: 1, createdAt: -1 })
-      .limit(50)
-      .lean();
+    const { data: activeRows, error: reqErr } = await supabase
+      .from('blood_requests')
+      .select('*')
+      .in('status', ['Pending', 'Matching Donors', 'Donor Responded'])
+      .order('created_at', { ascending: false })
+      .limit(50);
+    throwIfDbError(reqErr);
+
+    const activeRequests = await hydrateBloodRequests(activeRows || []);
 
     const incomingRequests = [];
     const acceptedRequests = [];
@@ -254,7 +311,7 @@ router.get('/me/dashboard', authenticate, authorize('donor'), async (req, res, n
     for (const r of activeRequests) {
       const compatibleDonors = getCompatibleDonorGroups(r.bloodGroup, r.componentType);
       const myResponse = (r.responses || []).find(
-        (resp) => resp.donor?.toString() === req.user._id.toString()
+        (resp) => String(resp.donor?._id || resp.donor) === String(req.user._id)
       );
 
       if (myResponse?.status === 'accepted') {
@@ -264,10 +321,15 @@ router.get('/me/dashboard', authenticate, authorize('donor'), async (req, res, n
       }
     }
 
-    const donations = await DonationRecord.find({ donor: req.user._id })
-      .sort({ donationDate: -1 })
-      .limit(10)
-      .lean();
+    const { data: donationRows, error: donErr } = await supabase
+      .from('donation_records')
+      .select('*')
+      .eq('donor_id', req.user._id)
+      .order('donation_date', { ascending: false })
+      .limit(10);
+    throwIfDbError(donErr);
+
+    const donations = (donationRows || []).map((d) => serializeDonationRecord(d));
 
     res.json({
       profile,
@@ -287,23 +349,41 @@ router.get('/me/dashboard', authenticate, authorize('donor'), async (req, res, n
   }
 });
 
-// Report suspicious or unresponsive donor account
 router.post('/report/:userId', authenticate, async (req, res, next) => {
   try {
+    const supabase = getSupabase();
     const { reason } = z.object({ reason: z.string().trim().min(5).max(300) }).parse(req.body);
-    const targetUser = await User.findById(req.params.userId);
+
+    const { data: targetUser, error } = await supabase
+      .from('users')
+      .select('id, role, reported_count, report_notes')
+      .eq('id', req.params.userId)
+      .maybeSingle();
+    throwIfDbError(error);
+
     if (!targetUser) {
       return res.status(404).json({ error: 'Account not found.' });
     }
-    targetUser.reportedCount += 1;
-    targetUser.reportNotes.push({ reportedBy: req.user._id, reason });
-    await targetUser.save();
 
-    if (targetUser.role === 'donor' && targetUser.reportedCount >= 3) {
-      await DonorProfile.findOneAndUpdate(
-        { user: targetUser._id },
-        { verificationStatus: 'flagged' }
-      );
+    const nextCount = (targetUser.reported_count || 0) + 1;
+    const notes = Array.isArray(targetUser.report_notes) ? [...targetUser.report_notes] : [];
+    notes.push({
+      reportedBy: req.user._id,
+      reason,
+      createdAt: new Date().toISOString(),
+    });
+
+    const { error: updErr } = await supabase
+      .from('users')
+      .update({ reported_count: nextCount, report_notes: notes })
+      .eq('id', targetUser.id);
+    throwIfDbError(updErr);
+
+    if (targetUser.role === 'donor' && nextCount >= 3) {
+      await supabase
+        .from('donor_profiles')
+        .update({ verification_status: 'flagged' })
+        .eq('user_id', targetUser.id);
     }
 
     res.json({ message: 'Report submitted for administrator review.' });
@@ -312,23 +392,38 @@ router.post('/report/:userId', authenticate, async (req, res, next) => {
   }
 });
 
-// Privacy-safe single donor summary (placed after /me/* routes)
 router.get('/:id', optionalAuthenticate, async (req, res, next) => {
   try {
-    const donor = await DonorProfile.findById(req.params.id)
-      .populate('user', 'name role isActive isSuspended')
-      .lean();
+    const supabase = getSupabase();
+    const { data: dpRow, error } = await supabase
+      .from('donor_profiles')
+      .select('*')
+      .eq('id', req.params.id)
+      .maybeSingle();
+    throwIfDbError(error);
 
-    if (!donor || !donor.user || !donor.user.isActive || donor.user.isSuspended) {
+    if (!dpRow) {
       return res.status(404).json({ error: 'Donor not found.' });
     }
 
+    const { data: owner } = await supabase
+      .from('users')
+      .select('id, name, role, is_active, is_suspended')
+      .eq('id', dpRow.user_id)
+      .maybeSingle();
+
+    if (!owner || !owner.is_active || owner.is_suspended) {
+      return res.status(404).json({ error: 'Donor not found.' });
+    }
+
+    const donor = serializeDonorProfile(dpRow);
     const readiness = evaluateDonorReadiness(donor);
+
     res.json({
       donor: {
         _id: donor._id,
-        userId: donor.user._id,
-        name: donor.user.name,
+        userId: owner.id,
+        name: owner.name,
         bloodGroup: donor.bloodGroup,
         availabilityStatus: donor.availabilityStatus,
         verificationStatus: donor.verificationStatus,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Flag, Lock, MapPin, Search, ShieldCheck } from 'lucide-react';
+import { Building2, ExternalLink, Flag, Lock, MapPin, Phone, Search, ShieldCheck } from 'lucide-react';
 import api from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import DonorMap from '../components/DonorMap';
@@ -29,9 +29,17 @@ export default function FindDonorsPage() {
   const [coords, setCoords] = useState({ lat: '', lng: '' });
 
   const [data, setData] = useState(null);
+  const [nagpurBanks, setNagpurBanks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [reportNotice, setReportNotice] = useState('');
+
+  useEffect(() => {
+    api
+      .get('/reference/nagpur-blood-banks')
+      .then((res) => setNagpurBanks(res.data?.bloodBanks || []))
+      .catch(() => {});
+  }, []);
 
   const runSearch = useCallback(async () => {
     setLoading(true);
@@ -106,8 +114,18 @@ export default function FindDonorsPage() {
         });
       }
     }
+    if (!city || city.toLowerCase().includes('nagpur')) {
+      for (const b of nagpurBanks) {
+        list.push({
+          lat: b.lat,
+          lng: b.lng,
+          type: 'facility',
+          popupHtml: `<strong>${b.name}</strong><br/>${b.type}<br/>Tel: ${b.phone}`,
+        });
+      }
+    }
     return list;
-  }, [data, city]);
+  }, [data, city, nagpurBanks]);
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
@@ -173,7 +191,7 @@ export default function FindDonorsPage() {
                 setCity(e.target.value);
                 setCoords({ lat: '', lng: '' });
               }}
-              placeholder="e.g., New Delhi, Mumbai"
+              placeholder="e.g., Nagpur, Pune, Mumbai"
               className="input-field"
             />
             <datalist id="search-cities">
@@ -265,11 +283,22 @@ export default function FindDonorsPage() {
             </h2>
             <DonorMap
               center={
-                data?.origin ? [data.origin.lat, data.origin.lng] : [28.6139, 77.209]
+                data?.origin ? [data.origin.lat, data.origin.lng] : [21.1458, 79.0882]
               }
               markers={mapMarkers}
               heightClass="h-[420px]"
             />
+            <div className="mt-2.5 flex flex-wrap gap-3 text-[11px] text-slate-600">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-full bg-emerald-clinical" /> Donors
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-full bg-blue-600" /> Verified Nagpur Blood Banks
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-full bg-ink" /> Search Center
+              </span>
+            </div>
             <p className="mt-2.5 flex items-center gap-1.5 text-[11px] text-slate-500">
               <Lock className="h-3.5 w-3.5 text-emerald-clinical" />
               Approximate area markers only. Personal phone numbers are never shown publicly.
@@ -375,6 +404,63 @@ export default function FindDonorsPage() {
           )}
         </div>
       </div>
+
+      {nagpurBanks.length > 0 && (
+        <div className="card">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="text-xs font-bold uppercase tracking-wider text-blue-700">
+                Official Reference Directory
+              </span>
+              <h2 className="mt-0.5 flex items-center gap-2 text-lg font-bold text-ink">
+                <Building2 className="h-5 w-5 text-blue-600" />
+                Verified Government Blood Banks in Nagpur, Maharashtra
+              </h2>
+            </div>
+            <a
+              href="https://eraktkosh.in"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-crimson hover:underline"
+            >
+              Check Live Stock on eRaktKosh <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          </div>
+          <p className="mt-1 text-xs text-slate-500">
+            Verified institutional contacts below are public directory references (separate from
+            user-registered network donors). Contact the blood bank directly to verify live unit
+            availability.
+          </p>
+          <div className="mt-4 grid gap-4 md:grid-cols-3">
+            {nagpurBanks.map((bank) => (
+              <div
+                key={bank.id}
+                className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs"
+              >
+                <span className="inline-block rounded bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700 border border-blue-200">
+                  {bank.sourceLabel}
+                </span>
+                <h3 className="mt-2 font-bold text-ink">{bank.name}</h3>
+                <p className="mt-1 text-slate-600">{bank.address}</p>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2">
+                  <span className="inline-flex items-center gap-1 font-semibold text-ink">
+                    <Phone className="h-3.5 w-3.5 text-crimson" />
+                    {bank.phone}
+                  </span>
+                  <a
+                    href={bank.website}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-semibold text-blue-700 hover:underline"
+                  >
+                    Official Site →
+                  </a>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <MedicalDisclaimerBanner />
     </div>

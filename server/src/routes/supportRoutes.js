@@ -1,8 +1,9 @@
 import express from 'express';
 import { z } from 'zod';
+import { getSupabase, throwIfDbError } from '../db/supabaseClient.js';
+import { serializeSupportTicket } from '../db/serializers.js';
 import { authenticate, authorize, optionalAuthenticate } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
-import { SupportTicket } from '../models/SupportTicket.js';
 
 const router = express.Router();
 
@@ -18,13 +19,24 @@ const ticketSchema = z.object({
 
 router.post('/', optionalAuthenticate, validateBody(ticketSchema), async (req, res, next) => {
   try {
-    const ticket = await SupportTicket.create({
-      user: req.user?._id || null,
-      ...req.body,
-    });
+    const supabase = getSupabase();
+    const { data: row, error } = await supabase
+      .from('support_tickets')
+      .insert({
+        user_id: req.user?._id || null,
+        name: req.body.name,
+        email: req.body.email.toLowerCase(),
+        category: req.body.category,
+        subject: req.body.subject,
+        message: req.body.message,
+      })
+      .select('*')
+      .single();
+    throwIfDbError(error);
+
     res.status(201).json({
       message: 'Support request submitted. Our coordination team will respond shortly.',
-      ticket,
+      ticket: serializeSupportTicket(row),
     });
   } catch (err) {
     next(err);
@@ -33,8 +45,15 @@ router.post('/', optionalAuthenticate, validateBody(ticketSchema), async (req, r
 
 router.get('/', authenticate, authorize('admin'), async (_req, res, next) => {
   try {
-    const tickets = await SupportTicket.find().sort({ createdAt: -1 }).limit(100).lean();
-    res.json({ tickets });
+    const supabase = getSupabase();
+    const { data: rows, error } = await supabase
+      .from('support_tickets')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(100);
+    throwIfDbError(error);
+
+    res.json({ tickets: (rows || []).map((r) => serializeSupportTicket(r)) });
   } catch (err) {
     next(err);
   }

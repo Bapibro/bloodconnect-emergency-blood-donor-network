@@ -1,4 +1,4 @@
-import { AdminLog } from '../models/AdminLog.js';
+import { getSupabase } from '../db/supabaseClient.js';
 
 export async function logAdminAction({
   actorId,
@@ -9,13 +9,14 @@ export async function logAdminAction({
   ipAddress = '',
 }) {
   try {
-    await AdminLog.create({
-      actor: actorId,
+    const supabase = getSupabase();
+    await supabase.from('admin_logs').insert({
+      actor_id: actorId || null,
       action,
-      targetType,
-      targetId: targetId ? String(targetId) : '',
+      target_type: targetType,
+      target_id: targetId ? String(targetId) : '',
       details,
-      ipAddress,
+      ip_address: ipAddress || '',
     });
   } catch (err) {
     console.warn('[AuditLog] Failed to record admin log:', err.message);

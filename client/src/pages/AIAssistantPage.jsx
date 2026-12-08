@@ -39,7 +39,7 @@ export default function AIAssistantPage() {
     unitsRequired: '1',
     hospitalName: '',
     hospitalAddress: '',
-    city: 'New Delhi',
+    city: 'Nagpur',
     requiredByDate: '',
     contactName: '',
     contactPhone: '',
@@ -249,7 +249,7 @@ export default function AIAssistantPage() {
                   type="text"
                   value={draft.hospitalName}
                   onChange={(e) => setDraft({ ...draft, hospitalName: e.target.value })}
-                  placeholder="e.g., AIIMS Trauma Center"
+                  placeholder="e.g., GMCH Nagpur or AIIMS Nagpur"
                   className="input-field"
                 />
               </div>

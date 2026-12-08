@@ -1,43 +1,45 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import request from 'supertest';
-import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
-import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createApp } from '../src/app.js';
-import { User } from '../src/models/User.js';
+import { connectDatabase, disconnectDatabase, getSupabase } from '../src/db/supabaseClient.js';
 
-describe('BloodConnect Formal Test Cases (TC01–TC15 + AI & Forgot Password)', () => {
-  let mongod;
+describe('BloodConnect Formal Test Cases (TC00–TC15 + PostgreSQL Migration & AI)', () => {
   let app;
 
   let donorToken;
-  let donorUserId;
   let patientToken;
-  let hospitalToken;
   let hospitalUserId;
   let adminToken;
   let createdRequestId;
   let createdNotificationId;
 
   before(async () => {
-    mongod = await MongoMemoryServer.create();
-    await mongoose.connect(mongod.getUri());
+    process.env.USE_PGLITE = 'true';
+    await connectDatabase();
     app = createApp();
 
-    // Seed an admin account directly for admin verification test cases
-    await User.create({
+    const supabase = getSupabase();
+    const { error } = await supabase.from('users').insert({
       name: 'QA Admin',
       email: 'qa.admin@bloodconnect.test',
-      passwordHash: await bcrypt.hash('AdminPass@123', 10),
+      password_hash: await bcrypt.hash('AdminPass@123', 10),
       phone: '+91-90000-00001',
       role: 'admin',
     });
+    assert.equal(error, null);
   });
 
   after(async () => {
-    await mongoose.disconnect();
-    if (mongod) await mongod.stop();
+    await disconnectDatabase();
+  });
+
+  it('TC00: Health endpoint reports ok status and connected PostgreSQL database', async () => {
+    const res = await request(app).get('/api/health');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.status, 'ok');
+    assert.equal(res.body.database, 'connected');
   });
 
   it('TC01: Successful user registration (patient & hospital)', async () => {
@@ -47,7 +49,7 @@ describe('BloodConnect Formal Test Cases (TC01–TC15 + AI & Forgot Password)', 
       password: 'Password@123',
       phone: '+91-98100-11111',
       role: 'patient',
-      city: 'New Delhi',
+      city: 'Nagpur',
     });
     assert.equal(patientRes.status, 201);
     assert.ok(patientRes.body.token);
@@ -57,15 +59,14 @@ describe('BloodConnect Formal Test Cases (TC01–TC15 + AI & Forgot Password)', 
       name: 'TC01 Hospital Coordinator',
       email: 'tc01.hospital@example.com',
       password: 'Password@123',
-      phone: '+91-11-40001111',
+      phone: '+91-712-4000111',
       role: 'hospital',
-      hospitalName: 'City Trauma Center',
-      registrationNumber: 'DL-QA-2026-001',
-      city: 'New Delhi',
-      address: 'Ring Road, New Delhi',
+      hospitalName: 'Nagpur Trauma Demo Center',
+      registrationNumber: 'MH-NGP-QA-2026-001',
+      city: 'Nagpur',
+      address: 'Medical Square, Nagpur',
     });
     assert.equal(hospRes.status, 201);
-    hospitalToken = hospRes.body.token;
     hospitalUserId = hospRes.body.user._id;
   });
 
@@ -76,7 +77,7 @@ describe('BloodConnect Formal Test Cases (TC01–TC15 + AI & Forgot Password)', 
       password: 'Password@123',
       phone: '+91-98100-11112',
       role: 'patient',
-      city: 'New Delhi',
+      city: 'Nagpur',
     });
     assert.equal(res.status, 409);
   });
@@ -108,15 +109,13 @@ describe('BloodConnect Formal Test Cases (TC01–TC15 + AI & Forgot Password)', 
       age: 26,
       weightKg: 68,
       bloodGroup: 'O-',
-      city: 'New Delhi',
-      area: 'Saket',
+      city: 'Nagpur',
+      area: 'Sitabuldi',
     });
     assert.equal(resO.status, 201);
     assert.equal(resO.body.profile.bloodGroup, 'O-');
     donorToken = resO.body.token;
-    donorUserId = resO.body.user._id;
 
-    // Register incompatible B+ donor for TC10
     const resB = await request(app).post('/api/auth/register').send({
       name: 'TC10 Incompatible Donor',
       email: 'tc10.donor.bpos@example.com',
@@ -126,8 +125,8 @@ describe('BloodConnect Formal Test Cases (TC01–TC15 + AI & Forgot Password)', 
       age: 28,
       weightKg: 70,
       bloodGroup: 'B+',
-      city: 'New Delhi',
-      area: 'Dwarka',
+      city: 'Nagpur',
+      area: 'Dharampeth',
     });
     assert.equal(resB.status, 201);
   });
@@ -157,9 +156,9 @@ describe('BloodConnect Formal Test Cases (TC01–TC15 + AI & Forgot Password)', 
         bloodGroup: 'A+',
         componentType: 'rbc',
         unitsRequired: 2,
-        hospitalName: 'City Trauma Center',
-        hospitalAddress: 'Ring Road',
-        city: 'New Delhi',
+        hospitalName: 'Nagpur Trauma Demo Center',
+        hospitalAddress: 'Medical Square',
+        city: 'Nagpur',
         requiredByDate: new Date(Date.now() + 86400000).toISOString(),
         urgencyLevel: 'critical',
         contactName: 'TC01 Patient',
@@ -179,9 +178,9 @@ describe('BloodConnect Formal Test Cases (TC01–TC15 + AI & Forgot Password)', 
         bloodGroup: 'Z+',
         componentType: 'rbc',
         unitsRequired: 1,
-        hospitalName: 'City Trauma Center',
-        hospitalAddress: 'Ring Road',
-        city: 'New Delhi',
+        hospitalName: 'Nagpur Trauma Demo Center',
+        hospitalAddress: 'Medical Square',
+        city: 'Nagpur',
         requiredByDate: new Date(Date.now() + 86400000).toISOString(),
         urgencyLevel: 'urgent',
         contactName: 'TC01 Patient',
@@ -253,6 +252,50 @@ describe('BloodConnect Formal Test Cases (TC01–TC15 + AI & Forgot Password)', 
     assert.equal(verifyRes.body.hospital.verificationStatus, 'verified');
   });
 
+  it('PostgreSQL schema constraints, donation history, and DELETE cascade verification', async () => {
+    const supabase = getSupabase();
+
+    // Enforce CHECK constraint (age < 18 rejected by PostgreSQL)
+    const { error: ageCheckErr } = await supabase.from('donor_profiles').insert({
+      user_id: hospitalUserId,
+      age: 15,
+      weight_kg: 60,
+      blood_group: 'O+',
+      city: 'Nagpur',
+      lat: 21.1458,
+      lng: 79.0882,
+    });
+    assert.ok(ageCheckErr, 'Expected PostgreSQL CHECK constraint to reject age < 18');
+
+    // Donor logs an external donation and persists across queries
+    const logRes = await request(app)
+      .post('/api/donations/me')
+      .set('Authorization', `Bearer ${donorToken}`)
+      .send({
+        hospitalName: 'Nagpur Regional Blood Bank',
+        city: 'Nagpur',
+        componentType: 'rbc',
+        unitsDonated: 1,
+        donationDate: new Date(Date.now() - 10 * 86400000).toISOString(),
+      });
+    assert.equal(logRes.status, 201);
+
+    const histRes = await request(app)
+      .get('/api/donations/me')
+      .set('Authorization', `Bearer ${donorToken}`);
+    assert.equal(histRes.status, 200);
+    assert.equal(histRes.body.donations.length, 1);
+
+    // Delete blood request and confirm persistence
+    const delRes = await request(app)
+      .delete(`/api/requests/${createdRequestId}`)
+      .set('Authorization', `Bearer ${patientToken}`);
+    assert.equal(delRes.status, 200);
+
+    const afterDel = await request(app).get(`/api/requests/${createdRequestId}`);
+    assert.equal(afterDel.status, 404);
+  });
+
   it('Forgot password workflow & AI Blood Request Assistant fallback verification', async () => {
     const forgotRes = await request(app)
       .post('/api/auth/forgot-password')
@@ -287,15 +330,10 @@ describe('BloodConnect Formal Test Cases (TC01–TC15 + AI & Forgot Password)', 
 
     const aiSafety = await request(app)
       .post('/api/ai/assist')
-      .send({ question: 'Can you diagnose my patient anemia and tell me if I am medically eligible?' });
+      .send({
+        question: 'Can you diagnose my patient anemia and tell me if I am medically eligible?',
+      });
     assert.equal(aiSafety.status, 200);
     assert.equal(aiSafety.body.mode, 'safety_guardrail');
-  });
-
-  it('TC00: Health endpoint reports ok status and connected database', async () => {
-    const res = await request(app).get('/api/health');
-    assert.equal(res.status, 200);
-    assert.equal(res.body.status, 'ok');
-    assert.equal(res.body.database, 'connected');
   });
 });

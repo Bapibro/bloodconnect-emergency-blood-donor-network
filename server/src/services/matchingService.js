@@ -1,4 +1,5 @@
-import { DonorProfile } from '../models/DonorProfile.js';
+import { getSupabase, throwIfDbError } from '../db/supabaseClient.js';
+import { serializeDonorProfile } from '../db/serializers.js';
 import {
   evaluateDonorReadiness,
   getCompatibilitySummary,
@@ -7,7 +8,7 @@ import {
 import { haversineDistanceKm, resolveCoordinates } from '../utils/geo.js';
 
 /**
- * Smart Donor Matching Engine
+ * Smart Donor Matching Engine (Supabase PostgreSQL)
  * Filters by compatibility (component-aware), location/distance, availability, and readiness.
  * Enforces privacy: never exposes raw phone/email/street address in matching results.
  */
@@ -22,37 +23,50 @@ export async function findMatchingDonors({
   includeIneligible = false,
   limit = 50,
 }) {
+  const supabase = getSupabase();
   const compatibleGroups = bloodGroup
     ? getCompatibleDonorGroups(bloodGroup, componentType)
     : [];
 
-  const query = {};
+  let query = supabase.from('donor_profiles').select('*').limit(200);
   if (compatibleGroups.length > 0) {
-    query.bloodGroup = { $in: compatibleGroups };
+    query = query.in('blood_group', compatibleGroups);
   }
   if (onlyAvailable) {
-    query.availabilityStatus = 'available';
+    query = query.eq('availability_status', 'available');
   }
   if (city && !lat && !lng) {
-    query['location.city'] = new RegExp(city.trim(), 'i');
+    query = query.ilike('city', `%${city.trim()}%`);
   }
 
-  const origin = resolveCoordinates({ lat, lng, city });
+  const { data: donorRows, error: donorErr } = await query;
+  throwIfDbError(donorErr);
 
-  const candidates = await DonorProfile.find(query)
-    .populate({
-      path: 'user',
-      select: 'name role isActive isSuspended',
-      match: { isActive: true, isSuspended: false },
-    })
-    .limit(200)
-    .lean();
+  const origin = resolveCoordinates({ lat, lng, city });
+  const userIds = Array.from(new Set((donorRows || []).map((d) => d.user_id)));
+
+  let userMap = {};
+  if (userIds.length > 0) {
+    const { data: usersData, error: userErr } = await supabase
+      .from('users')
+      .select('id, name, role, is_active, is_suspended')
+      .in('id', userIds);
+    throwIfDbError(userErr);
+
+    userMap = Object.fromEntries(
+      (usersData || [])
+        .filter((u) => u.is_active && !u.is_suspended)
+        .map((u) => [u.id, u])
+    );
+  }
 
   const results = [];
 
-  for (const donor of candidates) {
-    if (!donor.user) continue;
+  for (const row of donorRows || []) {
+    const owner = userMap[row.user_id];
+    if (!owner) continue;
 
+    const donor = serializeDonorProfile(row);
     const readiness = evaluateDonorReadiness(donor);
     if (!includeIneligible && onlyAvailable && !readiness.isReady) {
       continue;
@@ -67,7 +81,6 @@ export async function findMatchingDonors({
       distanceKm !== null &&
       distanceKm > Number(maxDistanceKm)
     ) {
-      // If user explicitly searched by city name and coordinates are same city, allow; otherwise filter by radius
       const sameCity =
         city &&
         donor.location?.city &&
@@ -77,7 +90,6 @@ export async function findMatchingDonors({
 
     const isExactMatch = bloodGroup ? donor.bloodGroup === bloodGroup : false;
 
-    // Score: lower is better for sorting, or higher matchScore 0-100
     let matchScore = 60;
     if (isExactMatch) matchScore += 20;
     if (donor.verificationStatus === 'verified') matchScore += 10;
@@ -88,8 +100,8 @@ export async function findMatchingDonors({
 
     results.push({
       _id: donor._id,
-      userId: donor.user._id,
-      name: donor.user.name,
+      userId: owner.id,
+      name: owner.name,
       bloodGroup: donor.bloodGroup,
       matchType: bloodGroup ? (isExactMatch ? 'Exact Group Match' : 'Compatible Group') : 'Registered Donor',
       matchScore: Math.max(10, Math.min(100, matchScore)),
@@ -107,7 +119,6 @@ export async function findMatchingDonors({
         area: donor.location?.area || '',
         city: donor.location?.city || '',
         state: donor.location?.state || '',
-        // Approximate jittered or city-level coordinates for map pins (never exact house address)
         coordinates: donor.location?.coordinates?.coordinates || null,
       },
       distanceKm,
@@ -115,7 +126,6 @@ export async function findMatchingDonors({
         allowInApp: donor.contactPreferences?.allowInApp ?? true,
         allowPhoneAfterConsent: donor.contactPreferences?.allowPhone ?? true,
       },
-      // Privacy guard: phone & email are intentionally omitted until donor consents on a request
       privacyProtected: true,
     });
   }

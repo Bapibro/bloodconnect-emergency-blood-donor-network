@@ -1,12 +1,12 @@
 import express from 'express';
 import { z } from 'zod';
+import { getSupabase, throwIfDbError } from '../db/supabaseClient.js';
+import { serializePatientProfile } from '../db/serializers.js';
+import { hydrateBloodRequests } from '../repositories/requestHydrator.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
-import { PatientProfile } from '../models/PatientProfile.js';
-import { User } from '../models/User.js';
-import { BloodRequest } from '../models/BloodRequest.js';
 import { BLOOD_GROUPS } from '../utils/bloodCompatibility.js';
-import { toGeoPoint } from '../utils/geo.js';
+import { resolveCoordinates } from '../utils/geo.js';
 
 const router = express.Router();
 
@@ -29,12 +29,29 @@ const updatePatientSchema = z.object({
     .optional(),
 });
 
+async function getOrCreatePatientProfile(userId) {
+  const supabase = getSupabase();
+  const { data: existing, error } = await supabase
+    .from('patient_profiles')
+    .select('*')
+    .eq('user_id', userId)
+    .maybeSingle();
+  throwIfDbError(error);
+
+  if (existing) return existing;
+
+  const { data: created, error: insErr } = await supabase
+    .from('patient_profiles')
+    .insert({ user_id: userId })
+    .select('*')
+    .single();
+  throwIfDbError(insErr);
+  return created;
+}
+
 router.get('/me/profile', authenticate, authorize('patient'), async (req, res, next) => {
   try {
-    let profile = await PatientProfile.findOne({ user: req.user._id });
-    if (!profile) {
-      profile = await PatientProfile.create({ user: req.user._id });
-    }
+    const row = await getOrCreatePatientProfile(req.user._id);
     res.json({
       user: {
         _id: req.user._id,
@@ -43,7 +60,7 @@ router.get('/me/profile', authenticate, authorize('patient'), async (req, res, n
         phone: req.user.phone,
         role: req.user.role,
       },
-      profile,
+      profile: serializePatientProfile(row),
     });
   } catch (err) {
     next(err);
@@ -57,55 +74,74 @@ router.put(
   validateBody(updatePatientSchema),
   async (req, res, next) => {
     try {
+      const supabase = getSupabase();
       const data = req.body;
+
       if (data.name || data.phone) {
-        await User.findByIdAndUpdate(req.user._id, {
-          ...(data.name ? { name: data.name } : {}),
-          ...(data.phone ? { phone: data.phone } : {}),
-        });
+        const userUpdates = {};
+        if (data.name) userUpdates.name = data.name;
+        if (data.phone) userUpdates.phone = data.phone;
+        const { error: uErr } = await supabase
+          .from('users')
+          .update(userUpdates)
+          .eq('id', req.user._id);
+        throwIfDbError(uErr);
       }
 
-      let profile = await PatientProfile.findOne({ user: req.user._id });
-      if (!profile) {
-        profile = new PatientProfile({ user: req.user._id });
-      }
+      const existing = await getOrCreatePatientProfile(req.user._id);
+      const updates = {};
 
-      if (data.bloodGroup !== undefined) profile.bloodGroup = data.bloodGroup;
+      if (data.bloodGroup !== undefined) updates.blood_group = data.bloodGroup;
       if (data.emergencyContactName !== undefined) {
-        profile.emergencyContactName = data.emergencyContactName;
+        updates.emergency_contact_name = data.emergencyContactName;
       }
       if (data.emergencyContactPhone !== undefined) {
-        profile.emergencyContactPhone = data.emergencyContactPhone;
+        updates.emergency_contact_phone = data.emergencyContactPhone;
       }
       if (data.medicalConditionNotes !== undefined) {
-        profile.medicalConditionNotes = data.medicalConditionNotes;
+        updates.medical_condition_notes = data.medicalConditionNotes;
       }
       if (data.location) {
-        profile.location = {
-          address: data.location.address ?? profile.location?.address ?? '',
-          area: data.location.area ?? profile.location?.area ?? '',
-          city: data.location.city ?? profile.location?.city ?? '',
-          state: data.location.state ?? profile.location?.state ?? '',
-          coordinates: toGeoPoint({
-            lat: data.location.lat,
-            lng: data.location.lng,
-            city: data.location.city,
-          }),
-        };
+        const coords = resolveCoordinates({
+          lat: data.location.lat,
+          lng: data.location.lng,
+          city: data.location.city,
+        });
+        updates.address = data.location.address ?? existing.address;
+        updates.area = data.location.area ?? existing.area;
+        updates.city = data.location.city ?? existing.city;
+        updates.state = data.location.state ?? existing.state;
+        updates.lat = coords.lat;
+        updates.lng = coords.lng;
       }
 
-      await profile.save();
-      const updatedUser = await User.findById(req.user._id);
+      let saved = existing;
+      if (Object.keys(updates).length > 0) {
+        const { data: updRow, error: updErr } = await supabase
+          .from('patient_profiles')
+          .update(updates)
+          .eq('id', existing.id)
+          .select('*')
+          .single();
+        throwIfDbError(updErr);
+        saved = updRow;
+      }
+
+      const { data: updatedUser } = await supabase
+        .from('users')
+        .select('id, name, email, phone, role')
+        .eq('id', req.user._id)
+        .single();
 
       res.json({
         user: {
-          _id: updatedUser._id,
+          _id: updatedUser.id,
           name: updatedUser.name,
           email: updatedUser.email,
           phone: updatedUser.phone,
           role: updatedUser.role,
         },
-        profile,
+        profile: serializePatientProfile(saved),
       });
     } catch (err) {
       next(err);
@@ -115,10 +151,17 @@ router.put(
 
 router.get('/me/dashboard', authenticate, authorize('patient'), async (req, res, next) => {
   try {
-    const profile = await PatientProfile.findOne({ user: req.user._id });
-    const requests = await BloodRequest.find({ requester: req.user._id })
-      .sort({ createdAt: -1 })
-      .lean();
+    const supabase = getSupabase();
+    const profileRow = await getOrCreatePatientProfile(req.user._id);
+
+    const { data: reqRows, error: reqErr } = await supabase
+      .from('blood_requests')
+      .select('*')
+      .eq('requester_id', req.user._id)
+      .order('created_at', { ascending: false });
+    throwIfDbError(reqErr);
+
+    const requests = await hydrateBloodRequests(reqRows || []);
 
     const activeCount = requests.filter((r) =>
       ['Pending', 'Matching Donors', 'Donor Responded'].includes(r.status)
@@ -130,7 +173,7 @@ router.get('/me/dashboard', authenticate, authorize('patient'), async (req, res,
     );
 
     res.json({
-      profile,
+      profile: serializePatientProfile(profileRow),
       stats: {
         totalRequests: requests.length,
         activeCount,

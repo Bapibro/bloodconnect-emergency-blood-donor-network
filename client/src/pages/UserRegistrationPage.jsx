@@ -16,7 +16,7 @@ export default function UserRegistrationPage() {
     password: '',
     phone: '',
     bloodGroup: '',
-    city: 'New Delhi',
+    city: 'Nagpur',
     area: '',
     address: '',
     emergencyContactName: '',
@@ -219,7 +219,7 @@ export default function UserRegistrationPage() {
                 required
                 value={form.registrationNumber}
                 onChange={(e) => setForm({ ...form, registrationNumber: e.target.value })}
-                placeholder="e.g., DL-MED-2026-1024"
+                placeholder="e.g., MH-NGP-2026-1024"
                 className="input-field"
               />
             </div>

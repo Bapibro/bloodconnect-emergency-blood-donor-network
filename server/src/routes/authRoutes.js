@@ -3,14 +3,17 @@ import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { env } from '../config/env.js';
-import { User } from '../models/User.js';
-import { DonorProfile } from '../models/DonorProfile.js';
-import { PatientProfile } from '../models/PatientProfile.js';
-import { Hospital } from '../models/Hospital.js';
+import { getSupabase, throwIfDbError } from '../db/supabaseClient.js';
+import {
+  serializeDonorProfile,
+  serializeHospital,
+  serializePatientProfile,
+  serializeUser,
+} from '../db/serializers.js';
 import { authenticate, signToken } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { BLOOD_GROUPS } from '../utils/bloodCompatibility.js';
-import { toGeoPoint } from '../utils/geo.js';
+import { resolveCoordinates } from '../utils/geo.js';
 
 const router = express.Router();
 
@@ -20,25 +23,21 @@ const registerSchema = z.object({
   password: z.string().min(8).max(100),
   phone: z.string().trim().min(7).max(20),
   role: z.enum(['donor', 'patient', 'hospital']),
-  // Optional donor fields
   age: z.coerce.number().min(18).max(65).optional(),
   weightKg: z.coerce.number().min(40).max(250).optional(),
   bloodGroup: z.enum(BLOOD_GROUPS).optional(),
   lastDonationDate: z.string().optional().nullable(),
-  // Location fields
   city: z.string().trim().min(2).max(80).optional(),
   area: z.string().trim().max(100).optional(),
   address: z.string().trim().max(250).optional(),
   state: z.string().trim().max(80).optional(),
   lat: z.coerce.number().optional(),
   lng: z.coerce.number().optional(),
-  // Optional hospital fields
   hospitalName: z.string().trim().min(2).max(150).optional(),
   registrationNumber: z.string().trim().min(3).max(80).optional(),
   hospitalType: z.enum(['government', 'private', 'blood_bank', 'clinic']).optional(),
   emergencyDeskPhone: z.string().trim().max(20).optional(),
   hasBloodBank: z.boolean().optional(),
-  // Optional patient fields
   emergencyContactName: z.string().trim().max(100).optional(),
   emergencyContactPhone: z.string().trim().max(20).optional(),
 });
@@ -53,11 +52,48 @@ const changePasswordSchema = z.object({
   newPassword: z.string().min(8).max(100),
 });
 
+async function loadRoleProfile(role, userId) {
+  const supabase = getSupabase();
+  if (role === 'donor') {
+    const { data } = await supabase
+      .from('donor_profiles')
+      .select('*')
+      .eq('user_id', userId)
+      .maybeSingle();
+    return serializeDonorProfile(data);
+  }
+  if (role === 'patient') {
+    const { data } = await supabase
+      .from('patient_profiles')
+      .select('*')
+      .eq('user_id', userId)
+      .maybeSingle();
+    return serializePatientProfile(data);
+  }
+  if (role === 'hospital') {
+    const { data } = await supabase
+      .from('hospitals')
+      .select('*')
+      .eq('user_id', userId)
+      .maybeSingle();
+    return serializeHospital(data);
+  }
+  return null;
+}
+
 router.post('/register', validateBody(registerSchema), async (req, res, next) => {
   try {
+    const supabase = getSupabase();
     const data = req.body;
-    const existing = await User.findOne({ email: data.email.toLowerCase() });
-    if (existing) {
+    const normalizedEmail = data.email.toLowerCase();
+
+    const { data: existingUser } = await supabase
+      .from('users')
+      .select('id')
+      .eq('email', normalizedEmail)
+      .maybeSingle();
+
+    if (existingUser) {
       return res.status(409).json({ error: 'An account with this email already exists.' });
     }
 
@@ -75,77 +111,114 @@ router.post('/register', validateBody(registerSchema), async (req, res, next) =>
           error: 'Hospital registration requires hospital name, registration number, address, and city.',
         });
       }
-      const dupReg = await Hospital.findOne({ registrationNumber: data.registrationNumber });
+      const { data: dupReg } = await supabase
+        .from('hospitals')
+        .select('id')
+        .eq('registration_number', data.registrationNumber)
+        .maybeSingle();
+
       if (dupReg) {
-        return res.status(409).json({ error: 'A hospital with this registration number is already registered.' });
+        return res
+          .status(409)
+          .json({ error: 'A hospital with this registration number is already registered.' });
       }
     }
 
     const passwordHash = await bcrypt.hash(data.password, 12);
 
-    const user = await User.create({
-      name: data.name,
-      email: data.email.toLowerCase(),
-      passwordHash,
-      phone: data.phone,
-      role: data.role,
-      lastLoginAt: new Date(),
-    });
+    const { data: userRow, error: userErr } = await supabase
+      .from('users')
+      .insert({
+        name: data.name,
+        email: normalizedEmail,
+        password_hash: passwordHash,
+        phone: data.phone,
+        role: data.role,
+        last_login_at: new Date().toISOString(),
+      })
+      .select('*')
+      .single();
 
-    const geoPoint = toGeoPoint({ lat: data.lat, lng: data.lng, city: data.city });
+    throwIfDbError(userErr);
+
+    const coords = resolveCoordinates({ lat: data.lat, lng: data.lng, city: data.city });
     let profile = null;
 
-    if (data.role === 'donor') {
-      profile = await DonorProfile.create({
-        user: user._id,
-        age: data.age,
-        weightKg: data.weightKg || 60,
-        bloodGroup: data.bloodGroup,
-        availabilityStatus: 'available',
-        lastDonationDate: data.lastDonationDate ? new Date(data.lastDonationDate) : null,
-        location: {
-          address: data.address || '',
-          area: data.area || '',
-          city: data.city,
-          state: data.state || '',
-          coordinates: geoPoint,
-        },
-      });
-    } else if (data.role === 'patient') {
-      profile = await PatientProfile.create({
-        user: user._id,
-        bloodGroup: data.bloodGroup || '',
-        emergencyContactName: data.emergencyContactName || '',
-        emergencyContactPhone: data.emergencyContactPhone || '',
-        location: {
-          address: data.address || '',
-          area: data.area || '',
-          city: data.city || '',
-          state: data.state || '',
-          coordinates: geoPoint,
-        },
-      });
-    } else if (data.role === 'hospital') {
-      profile = await Hospital.create({
-        user: user._id,
-        hospitalName: data.hospitalName,
-        registrationNumber: data.registrationNumber,
-        hospitalType: data.hospitalType || 'private',
-        verificationStatus: 'pending',
-        contactEmail: data.email.toLowerCase(),
-        contactPhone: data.phone,
-        emergencyDeskPhone: data.emergencyDeskPhone || data.phone,
-        hasBloodBank: data.hasBloodBank ?? true,
-        location: {
-          address: data.address,
-          area: data.area || '',
-          city: data.city,
-          state: data.state || '',
-          coordinates: geoPoint,
-        },
-      });
+    try {
+      if (data.role === 'donor') {
+        const { data: dpRow, error: dpErr } = await supabase
+          .from('donor_profiles')
+          .insert({
+            user_id: userRow.id,
+            age: data.age,
+            weight_kg: data.weightKg || 60,
+            blood_group: data.bloodGroup,
+            availability_status: 'available',
+            last_donation_date: data.lastDonationDate
+              ? new Date(data.lastDonationDate).toISOString()
+              : null,
+            address: data.address || '',
+            area: data.area || '',
+            city: data.city,
+            state: data.state || '',
+            lat: coords.lat,
+            lng: coords.lng,
+          })
+          .select('*')
+          .single();
+        throwIfDbError(dpErr);
+        profile = serializeDonorProfile(dpRow);
+      } else if (data.role === 'patient') {
+        const { data: ppRow, error: ppErr } = await supabase
+          .from('patient_profiles')
+          .insert({
+            user_id: userRow.id,
+            blood_group: data.bloodGroup || '',
+            emergency_contact_name: data.emergencyContactName || '',
+            emergency_contact_phone: data.emergencyContactPhone || '',
+            address: data.address || '',
+            area: data.area || '',
+            city: data.city || '',
+            state: data.state || '',
+            lat: coords.lat,
+            lng: coords.lng,
+          })
+          .select('*')
+          .single();
+        throwIfDbError(ppErr);
+        profile = serializePatientProfile(ppRow);
+      } else if (data.role === 'hospital') {
+        const { data: hospRow, error: hospErr } = await supabase
+          .from('hospitals')
+          .insert({
+            user_id: userRow.id,
+            hospital_name: data.hospitalName,
+            registration_number: data.registrationNumber,
+            hospital_type: data.hospitalType || 'private',
+            verification_status: 'pending',
+            contact_email: normalizedEmail,
+            contact_phone: data.phone,
+            emergency_desk_phone: data.emergencyDeskPhone || data.phone,
+            has_blood_bank: data.hasBloodBank ?? true,
+            address: data.address,
+            area: data.area || '',
+            city: data.city,
+            state: data.state || '',
+            lat: coords.lat,
+            lng: coords.lng,
+          })
+          .select('*')
+          .single();
+        throwIfDbError(hospErr);
+        profile = serializeHospital(hospRow);
+      }
+    } catch (profileErr) {
+      // Roll back user row if profile insertion fails
+      await supabase.from('users').delete().eq('id', userRow.id);
+      throw profileErr;
     }
 
+    const user = serializeUser(userRow);
     const token = signToken(user);
 
     res.status(201).json({
@@ -166,39 +239,42 @@ router.post('/register', validateBody(registerSchema), async (req, res, next) =>
 
 router.post('/login', validateBody(loginSchema), async (req, res, next) => {
   try {
+    const supabase = getSupabase();
     const { email, password } = req.body;
-    const user = await User.findOne({ email: email.toLowerCase() }).select('+passwordHash');
-    if (!user) {
+
+    const { data: userRow, error } = await supabase
+      .from('users')
+      .select('*')
+      .eq('email', email.toLowerCase())
+      .maybeSingle();
+
+    throwIfDbError(error);
+
+    if (!userRow) {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
-
-    if (!user.isActive) {
+    if (!userRow.is_active) {
       return res.status(401).json({ error: 'This account has been deactivated.' });
     }
-    if (user.isSuspended) {
+    if (userRow.is_suspended) {
       return res.status(403).json({
         error: 'This account is currently suspended. Please contact an administrator.',
       });
     }
 
-    const valid = await bcrypt.compare(password, user.passwordHash);
+    const valid = await bcrypt.compare(password, userRow.password_hash);
     if (!valid) {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
 
-    user.lastLoginAt = new Date();
-    await user.save();
+    await supabase
+      .from('users')
+      .update({ last_login_at: new Date().toISOString() })
+      .eq('id', userRow.id);
 
+    const user = serializeUser(userRow);
     const token = signToken(user);
-
-    let profile = null;
-    if (user.role === 'donor') {
-      profile = await DonorProfile.findOne({ user: user._id });
-    } else if (user.role === 'patient') {
-      profile = await PatientProfile.findOne({ user: user._id });
-    } else if (user.role === 'hospital') {
-      profile = await Hospital.findOne({ user: user._id });
-    }
+    const profile = await loadRoleProfile(user.role, user._id);
 
     res.json({
       token,
@@ -218,14 +294,7 @@ router.post('/login', validateBody(loginSchema), async (req, res, next) => {
 
 router.get('/me', authenticate, async (req, res, next) => {
   try {
-    let profile = null;
-    if (req.user.role === 'donor') {
-      profile = await DonorProfile.findOne({ user: req.user._id });
-    } else if (req.user.role === 'patient') {
-      profile = await PatientProfile.findOne({ user: req.user._id });
-    } else if (req.user.role === 'hospital') {
-      profile = await Hospital.findOne({ user: req.user._id });
-    }
+    const profile = await loadRoleProfile(req.user.role, req.user._id);
 
     res.json({
       user: {
@@ -246,28 +315,46 @@ router.get('/me', authenticate, async (req, res, next) => {
 
 router.put('/password', authenticate, validateBody(changePasswordSchema), async (req, res, next) => {
   try {
-    const user = await User.findById(req.user._id).select('+passwordHash');
-    const valid = await bcrypt.compare(req.body.currentPassword, user.passwordHash);
+    const supabase = getSupabase();
+    const { data: userRow, error } = await supabase
+      .from('users')
+      .select('id, password_hash')
+      .eq('id', req.user._id)
+      .single();
+
+    throwIfDbError(error);
+
+    const valid = await bcrypt.compare(req.body.currentPassword, userRow.password_hash);
     if (!valid) {
       return res.status(400).json({ error: 'Current password is incorrect.' });
     }
-    user.passwordHash = await bcrypt.hash(req.body.newPassword, 12);
-    await user.save();
+
+    const newHash = await bcrypt.hash(req.body.newPassword, 12);
+    const { error: updErr } = await supabase
+      .from('users')
+      .update({ password_hash: newHash })
+      .eq('id', req.user._id);
+    throwIfDbError(updErr);
+
     res.json({ message: 'Password updated successfully.' });
   } catch (err) {
     next(err);
   }
 });
 
-// Forgot Password Workflow
 router.post(
   '/forgot-password',
   validateBody(z.object({ email: z.string().trim().email() })),
   async (req, res, next) => {
     try {
-      const user = await User.findOne({ email: req.body.email.toLowerCase() });
-      // Always return neutral confirmation to prevent account enumeration
-      if (!user || !user.isActive) {
+      const supabase = getSupabase();
+      const { data: userRow } = await supabase
+        .from('users')
+        .select('id, is_active')
+        .eq('email', req.body.email.toLowerCase())
+        .maybeSingle();
+
+      if (!userRow || !userRow.is_active) {
         return res.json({
           message:
             'If an account exists for that email, a password reset instruction has been generated.',
@@ -277,16 +364,20 @@ router.post(
       const rawToken = crypto.randomBytes(24).toString('hex');
       const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
 
-      user.passwordResetTokenHash = tokenHash;
-      user.passwordResetExpiresAt = new Date(Date.now() + 30 * 60 * 1000);
-      await user.save();
+      const { error: updErr } = await supabase
+        .from('users')
+        .update({
+          password_reset_token_hash: tokenHash,
+          password_reset_expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+        })
+        .eq('id', userRow.id);
+      throwIfDbError(updErr);
 
       const responsePayload = {
         message:
           'If an account exists for that email, a password reset instruction has been generated.',
       };
 
-      // In local development without SMTP configured, expose demo reset token for localhost testing
       if (env.nodeEnv !== 'production' && !env.smtp.host) {
         responsePayload.devResetToken = rawToken;
       }
@@ -308,20 +399,30 @@ router.post(
   ),
   async (req, res, next) => {
     try {
+      const supabase = getSupabase();
       const tokenHash = crypto.createHash('sha256').update(req.body.token).digest('hex');
-      const user = await User.findOne({
-        passwordResetTokenHash: tokenHash,
-        passwordResetExpiresAt: { $gt: new Date() },
-      }).select('+passwordHash +passwordResetTokenHash +passwordResetExpiresAt');
 
-      if (!user) {
+      const { data: userRow } = await supabase
+        .from('users')
+        .select('id')
+        .eq('password_reset_token_hash', tokenHash)
+        .gt('password_reset_expires_at', new Date().toISOString())
+        .maybeSingle();
+
+      if (!userRow) {
         return res.status(400).json({ error: 'Invalid or expired password reset token.' });
       }
 
-      user.passwordHash = await bcrypt.hash(req.body.newPassword, 12);
-      user.passwordResetTokenHash = null;
-      user.passwordResetExpiresAt = null;
-      await user.save();
+      const newHash = await bcrypt.hash(req.body.newPassword, 12);
+      const { error: updErr } = await supabase
+        .from('users')
+        .update({
+          password_hash: newHash,
+          password_reset_token_hash: null,
+          password_reset_expires_at: null,
+        })
+        .eq('id', userRow.id);
+      throwIfDbError(updErr);
 
       res.json({ message: 'Password has been reset successfully. You may now sign in.' });
     } catch (err) {

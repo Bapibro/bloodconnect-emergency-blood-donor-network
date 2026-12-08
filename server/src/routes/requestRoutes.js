@@ -1,11 +1,10 @@
 import express from 'express';
 import { z } from 'zod';
+import { getSupabase, throwIfDbError } from '../db/supabaseClient.js';
+import { serializeDonationRecord } from '../db/serializers.js';
+import { hydrateBloodRequests } from '../repositories/requestHydrator.js';
 import { authenticate, authorize, optionalAuthenticate } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
-import { BloodRequest, REQUEST_STATUSES } from '../models/BloodRequest.js';
-import { DonorProfile } from '../models/DonorProfile.js';
-import { Hospital } from '../models/Hospital.js';
-import { DonationRecord } from '../models/DonationRecord.js';
 import { findMatchingDonors } from '../services/matchingService.js';
 import {
   createBulkNotifications,
@@ -17,12 +16,20 @@ import {
   COMPONENT_LABELS,
   COMPONENT_TYPES,
   getCompatibilitySummary,
-  getCompatibleDonorGroups,
   isDonorCompatible,
 } from '../utils/bloodCompatibility.js';
-import { haversineDistanceKm, toGeoPoint } from '../utils/geo.js';
+import { haversineDistanceKm, resolveCoordinates } from '../utils/geo.js';
 
 const router = express.Router();
+
+export const REQUEST_STATUSES = [
+  'Pending',
+  'Matching Donors',
+  'Donor Responded',
+  'Fulfilled',
+  'Cancelled',
+  'Expired',
+];
 
 const createRequestSchema = z.object({
   patientName: z.string().trim().min(2).max(120),
@@ -47,27 +54,22 @@ const respondSchema = z.object({
   consentToShareContact: z.boolean().optional(),
 });
 
-function sanitizeRequestForViewer(reqDoc, viewer) {
-  const obj = typeof reqDoc.toObject === 'function' ? reqDoc.toObject() : { ...reqDoc };
-  const isRequester =
-    viewer && obj.requester && obj.requester._id
-      ? obj.requester._id.toString() === viewer._id.toString()
-      : viewer && obj.requester?.toString() === viewer._id.toString();
+function sanitizeRequestForViewer(reqObj, viewer) {
+  const obj = { ...reqObj };
+  const requesterId = obj.requester?._id || obj.requester;
+  const isRequester = viewer && String(requesterId) === String(viewer._id);
   const isAdmin = viewer?.role === 'admin';
   const hasAcceptedDonor =
     viewer?.role === 'donor' &&
     (obj.responses || []).some(
       (r) =>
-        (r.donor?._id || r.donor)?.toString() === viewer._id.toString() &&
-        r.status === 'accepted'
+        String(r.donor?._id || r.donor) === String(viewer._id) && r.status === 'accepted'
     );
 
-  // Mask requester contactPhone from anonymous public browsers
   if (!viewer) {
     obj.contactPhone = 'Sign in to view verified emergency contact';
   }
 
-  // Privacy: only share responding donor phone/email when consented AND viewer is requester/admin
   if (Array.isArray(obj.responses)) {
     obj.responses = obj.responses.map((resp) => {
       const donorObj = resp.donor && typeof resp.donor === 'object' ? { ...resp.donor } : resp.donor;
@@ -77,7 +79,7 @@ function sanitizeRequestForViewer(reqDoc, viewer) {
         resp.consentToShareContact === true;
 
       if (donorObj && typeof donorObj === 'object') {
-        if (!canSeeDonorContact && donorObj._id?.toString() !== viewer?._id?.toString()) {
+        if (!canSeeDonorContact && String(donorObj._id) !== String(viewer?._id)) {
           delete donorObj.phone;
           delete donorObj.email;
         }
@@ -99,7 +101,6 @@ function sanitizeRequestForViewer(reqDoc, viewer) {
   };
 }
 
-// Create a new emergency blood request
 router.post(
   '/',
   authenticate,
@@ -107,85 +108,108 @@ router.post(
   validateBody(createRequestSchema),
   async (req, res, next) => {
     try {
+      const supabase = getSupabase();
       const data = req.body;
       const requiredDate = new Date(data.requiredByDate);
       if (Number.isNaN(requiredDate.getTime())) {
         return res.status(400).json({ error: 'Invalid required date provided.' });
       }
 
-      let hospitalRef = null;
+      let hospitalId = null;
       if (req.user.role === 'hospital') {
-        const hospital = await Hospital.findOne({ user: req.user._id });
-        if (hospital) hospitalRef = hospital._id;
+        const { data: hospRow } = await supabase
+          .from('hospitals')
+          .select('id')
+          .eq('user_id', req.user._id)
+          .maybeSingle();
+        if (hospRow) hospitalId = hospRow.id;
       }
 
-      const geoPoint = toGeoPoint({ lat: data.lat, lng: data.lng, city: data.city });
+      const coords = resolveCoordinates({ lat: data.lat, lng: data.lng, city: data.city });
 
-      const bloodRequest = await BloodRequest.create({
-        requester: req.user._id,
-        requesterRole: req.user.role,
-        hospitalRef,
-        patientName: data.patientName,
-        bloodGroup: data.bloodGroup,
-        componentType: data.componentType,
-        unitsRequired: data.unitsRequired,
-        hospitalName: data.hospitalName,
-        hospitalAddress: data.hospitalAddress,
-        city: data.city,
-        location: geoPoint,
-        requiredByDate: requiredDate,
-        urgencyLevel: data.urgencyLevel,
-        contactName: data.contactName,
-        contactPhone: data.contactPhone,
-        additionalInstructions: data.additionalInstructions || '',
-        status: 'Pending',
-      });
+      const { data: createdRow, error: insErr } = await supabase
+        .from('blood_requests')
+        .insert({
+          requester_id: req.user._id,
+          requester_role: req.user.role,
+          hospital_id: hospitalId,
+          patient_name: data.patientName,
+          blood_group: data.bloodGroup,
+          component_type: data.componentType,
+          units_required: data.unitsRequired,
+          hospital_name: data.hospitalName,
+          hospital_address: data.hospitalAddress,
+          city: data.city,
+          lat: coords.lat,
+          lng: coords.lng,
+          required_by_date: requiredDate.toISOString(),
+          urgency_level: data.urgencyLevel,
+          contact_name: data.contactName,
+          contact_phone: data.contactPhone,
+          additional_instructions: data.additionalInstructions || '',
+          status: 'Pending',
+        })
+        .select('*')
+        .single();
+      throwIfDbError(insErr);
 
-      // Run Smart Donor Matching immediately
-      const [lng, lat] = geoPoint.coordinates;
       const matches = await findMatchingDonors({
         bloodGroup: data.bloodGroup,
         componentType: data.componentType,
         city: data.city,
-        lat,
-        lng,
+        lat: coords.lat,
+        lng: coords.lng,
         maxDistanceKm: 100,
         onlyAvailable: true,
         limit: 30,
       });
 
+      let finalRow = createdRow;
       if (matches.donors.length > 0) {
-        bloodRequest.status = 'Matching Donors';
-        bloodRequest.notifiedDonorCount = matches.donors.length;
-        await bloodRequest.save();
+        const { data: updRow, error: updErr } = await supabase
+          .from('blood_requests')
+          .update({
+            status: 'Matching Donors',
+            notified_donor_count: matches.donors.length,
+          })
+          .eq('id', createdRow.id)
+          .select('*')
+          .single();
+        throwIfDbError(updErr);
+        finalRow = updRow;
 
         const componentLabel = COMPONENT_LABELS[data.componentType] || 'Blood';
-        await createBulkNotifications(
-          matches.donors
-            .filter((d) => d.userId.toString() !== req.user._id.toString())
-            .map((d) => ({
+        const recipients = matches.donors.filter(
+          (d) => String(d.userId) !== String(req.user._id)
+        );
+        if (recipients.length > 0) {
+          await createBulkNotifications(
+            recipients.map((d) => ({
               recipientId: d.userId,
               type: 'new_request',
               title: `${data.urgencyLevel.toUpperCase()}: ${data.bloodGroup} (${componentLabel}) Needed`,
               message: `${data.unitsRequired} unit(s) needed for ${data.patientName} at ${data.hospitalName}, ${data.city}. Compatibility: ${d.matchType}.`,
-              relatedRequest: bloodRequest._id,
+              relatedRequest: finalRow.id,
             }))
-        );
+          );
+        }
       }
+
+      const [hydrated] = await hydrateBloodRequests([finalRow]);
 
       const io = getSocketIO();
       if (io) {
         io.emit('request:created', {
-          _id: bloodRequest._id,
-          bloodGroup: bloodRequest.bloodGroup,
-          urgencyLevel: bloodRequest.urgencyLevel,
-          city: bloodRequest.city,
-          status: bloodRequest.status,
+          _id: hydrated._id,
+          bloodGroup: hydrated.bloodGroup,
+          urgencyLevel: hydrated.urgencyLevel,
+          city: hydrated.city,
+          status: hydrated.status,
         });
       }
 
       res.status(201).json({
-        request: bloodRequest,
+        request: hydrated,
         matchedDonorCount: matches.totalMatched,
         compatibility: matches.compatibility,
       });
@@ -195,9 +219,9 @@ router.post(
   }
 );
 
-// Emergency feed (publicly viewable without sensitive donor phones)
 router.get('/', optionalAuthenticate, async (req, res, next) => {
   try {
+    const supabase = getSupabase();
     const {
       status = '',
       urgencyLevel = '',
@@ -207,38 +231,48 @@ router.get('/', optionalAuthenticate, async (req, res, next) => {
       activeOnly = 'false',
     } = req.query;
 
-    const filter = {};
+    let query = supabase
+      .from('blood_requests')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(100);
+
     if (status && REQUEST_STATUSES.includes(status)) {
-      filter.status = status;
+      query = query.eq('status', status);
     } else if (activeOnly === 'true') {
-      filter.status = { $in: ['Pending', 'Matching Donors', 'Donor Responded'] };
+      query = query.in('status', ['Pending', 'Matching Donors', 'Donor Responded']);
     }
-    if (urgencyLevel) filter.urgencyLevel = urgencyLevel;
-    if (bloodGroup && BLOOD_GROUPS.includes(bloodGroup)) filter.bloodGroup = bloodGroup;
+    if (urgencyLevel) query = query.eq('urgency_level', urgencyLevel);
+    if (bloodGroup && BLOOD_GROUPS.includes(bloodGroup)) {
+      query = query.eq('blood_group', bloodGroup);
+    }
     if (componentType && COMPONENT_TYPES.includes(componentType)) {
-      filter.componentType = componentType;
+      query = query.eq('component_type', componentType);
     }
-    if (city) filter.city = new RegExp(city.trim(), 'i');
+    if (city) query = query.ilike('city', `%${city.trim()}%`);
 
-    const requests = await BloodRequest.find(filter)
-      .populate('hospitalRef', 'hospitalName verificationStatus')
-      .sort({ urgencyLevel: 1, createdAt: -1 })
-      .limit(100)
-      .lean();
+    const { data: rows, error } = await query;
+    throwIfDbError(error);
 
-    const sanitized = requests.map((r) => sanitizeRequestForViewer(r, req.user));
+    const urgencyOrder = { critical: 0, urgent: 1, standard: 2 };
+    const sortedRows = [...(rows || [])].sort(
+      (a, b) => (urgencyOrder[a.urgency_level] ?? 3) - (urgencyOrder[b.urgency_level] ?? 3)
+    );
+
+    const hydrated = await hydrateBloodRequests(sortedRows);
+    const sanitized = hydrated.map((r) => sanitizeRequestForViewer(r, req.user));
 
     const summary = {
-      activeCount: requests.filter((r) =>
+      activeCount: sanitized.filter((r) =>
         ['Pending', 'Matching Donors', 'Donor Responded'].includes(r.status)
       ).length,
-      criticalCount: requests.filter(
+      criticalCount: sanitized.filter(
         (r) =>
           r.urgencyLevel === 'critical' &&
           ['Pending', 'Matching Donors', 'Donor Responded'].includes(r.status)
       ).length,
-      respondedCount: requests.filter((r) => r.status === 'Donor Responded').length,
-      fulfilledCount: requests.filter((r) => r.status === 'Fulfilled').length,
+      respondedCount: sanitized.filter((r) => r.status === 'Donor Responded').length,
+      fulfilledCount: sanitized.filter((r) => r.status === 'Fulfilled').length,
     };
 
     res.json({ requests: sanitized, summary });
@@ -249,13 +283,17 @@ router.get('/', optionalAuthenticate, async (req, res, next) => {
 
 router.get('/mine', authenticate, async (req, res, next) => {
   try {
-    const requests = await BloodRequest.find({ requester: req.user._id })
-      .populate('responses.donor', 'name email phone')
-      .sort({ createdAt: -1 })
-      .lean();
+    const supabase = getSupabase();
+    const { data: rows, error } = await supabase
+      .from('blood_requests')
+      .select('*')
+      .eq('requester_id', req.user._id)
+      .order('created_at', { ascending: false });
+    throwIfDbError(error);
 
+    const hydrated = await hydrateBloodRequests(rows || []);
     res.json({
-      requests: requests.map((r) => sanitizeRequestForViewer(r, req.user)),
+      requests: hydrated.map((r) => sanitizeRequestForViewer(r, req.user)),
     });
   } catch (err) {
     next(err);
@@ -264,27 +302,35 @@ router.get('/mine', authenticate, async (req, res, next) => {
 
 router.get('/nearby', authenticate, authorize('donor'), async (req, res, next) => {
   try {
-    const donorProfile = await DonorProfile.findOne({ user: req.user._id });
-    if (!donorProfile) {
+    const supabase = getSupabase();
+    const { data: dpRow, error: dpErr } = await supabase
+      .from('donor_profiles')
+      .select('*')
+      .eq('user_id', req.user._id)
+      .maybeSingle();
+    throwIfDbError(dpErr);
+
+    if (!dpRow) {
       return res.status(404).json({ error: 'Donor profile not found.' });
     }
 
-    const activeRequests = await BloodRequest.find({
-      status: { $in: ['Pending', 'Matching Donors', 'Donor Responded'] },
-    })
-      .sort({ urgencyLevel: 1, createdAt: -1 })
-      .limit(60)
-      .lean();
+    const { data: reqRows, error: reqErr } = await supabase
+      .from('blood_requests')
+      .select('*')
+      .in('status', ['Pending', 'Matching Donors', 'Donor Responded'])
+      .order('created_at', { ascending: false })
+      .limit(60);
+    throwIfDbError(reqErr);
 
-    const [donorLng, donorLat] = donorProfile.location?.coordinates?.coordinates || [];
+    const hydrated = await hydrateBloodRequests(reqRows || []);
 
-    const compatibleRequests = activeRequests
-      .filter((r) => isDonorCompatible(donorProfile.bloodGroup, r.bloodGroup, r.componentType))
+    const compatibleRequests = hydrated
+      .filter((r) => isDonorCompatible(dpRow.blood_group, r.bloodGroup, r.componentType))
       .map((r) => {
         const [reqLng, reqLat] = r.location?.coordinates || [];
-        const distanceKm = haversineDistanceKm(donorLat, donorLng, reqLat, reqLng);
+        const distanceKm = haversineDistanceKm(dpRow.lat, dpRow.lng, reqLat, reqLng);
         const myResponse = (r.responses || []).find(
-          (resp) => resp.donor?.toString() === req.user._id.toString()
+          (resp) => String(resp.donor?._id || resp.donor) === String(req.user._id)
         );
         return {
           ...sanitizeRequestForViewer(r, req.user),
@@ -300,38 +346,37 @@ router.get('/nearby', authenticate, authorize('donor'), async (req, res, next) =
   }
 });
 
-// Single request detail with smart matching donors and compatibility guidance
 router.get('/:id', optionalAuthenticate, async (req, res, next) => {
   try {
-    const requestDoc = await BloodRequest.findById(req.params.id)
-      .populate('requester', 'name role')
-      .populate('hospitalRef', 'hospitalName verificationStatus emergencyDeskPhone')
-      .populate('responses.donor', 'name email phone')
-      .lean();
+    const supabase = getSupabase();
+    const { data: row, error } = await supabase
+      .from('blood_requests')
+      .select('*')
+      .eq('id', req.params.id)
+      .maybeSingle();
+    throwIfDbError(error);
 
-    if (!requestDoc) {
+    if (!row) {
       return res.status(404).json({ error: 'Blood request not found.' });
     }
 
-    const [lng, lat] = requestDoc.location?.coordinates || [];
+    const [hydrated] = await hydrateBloodRequests([row], { includeRequester: true });
+
     const matching = await findMatchingDonors({
-      bloodGroup: requestDoc.bloodGroup,
-      componentType: requestDoc.componentType,
-      city: requestDoc.city,
-      lat,
-      lng,
+      bloodGroup: hydrated.bloodGroup,
+      componentType: hydrated.componentType,
+      city: hydrated.city,
+      lat: row.lat,
+      lng: row.lng,
       maxDistanceKm: 100,
       onlyAvailable: true,
       limit: 20,
     });
 
-    const compatibility = getCompatibilitySummary(
-      requestDoc.bloodGroup,
-      requestDoc.componentType
-    );
+    const compatibility = getCompatibilitySummary(hydrated.bloodGroup, hydrated.componentType);
 
     res.json({
-      request: sanitizeRequestForViewer(requestDoc, req.user),
+      request: sanitizeRequestForViewer(hydrated, req.user),
       compatibility,
       matchedDonors: matching.donors,
     });
@@ -340,7 +385,6 @@ router.get('/:id', optionalAuthenticate, async (req, res, next) => {
   }
 });
 
-// Donor responds (accept or decline) to an emergency request
 router.post(
   '/:id/respond',
   authenticate,
@@ -348,83 +392,102 @@ router.post(
   validateBody(respondSchema),
   async (req, res, next) => {
     try {
+      const supabase = getSupabase();
       const { decision, message = '', consentToShareContact = false } = req.body;
-      const requestDoc = await BloodRequest.findById(req.params.id);
-      if (!requestDoc) {
+
+      const { data: reqRow, error: reqErr } = await supabase
+        .from('blood_requests')
+        .select('*')
+        .eq('id', req.params.id)
+        .maybeSingle();
+      throwIfDbError(reqErr);
+
+      if (!reqRow) {
         return res.status(404).json({ error: 'Blood request not found.' });
       }
 
-      if (['Fulfilled', 'Cancelled', 'Expired'].includes(requestDoc.status)) {
+      if (['Fulfilled', 'Cancelled', 'Expired'].includes(reqRow.status)) {
         return res.status(400).json({
-          error: `Cannot respond to a request that is already ${requestDoc.status}.`,
+          error: `Cannot respond to a request that is already ${reqRow.status}.`,
         });
       }
 
-      const donorProfile = await DonorProfile.findOne({ user: req.user._id });
-      if (!donorProfile) {
+      const { data: dpRow, error: dpErr } = await supabase
+        .from('donor_profiles')
+        .select('*')
+        .eq('user_id', req.user._id)
+        .maybeSingle();
+      throwIfDbError(dpErr);
+
+      if (!dpRow) {
         return res.status(404).json({ error: 'Donor profile not found.' });
       }
 
       if (
         decision === 'accepted' &&
-        !isDonorCompatible(donorProfile.bloodGroup, requestDoc.bloodGroup, requestDoc.componentType)
+        !isDonorCompatible(dpRow.blood_group, reqRow.blood_group, reqRow.component_type)
       ) {
         return res.status(400).json({
-          error: `Your blood group (${donorProfile.bloodGroup}) is not compatible with ${requestDoc.bloodGroup} for ${COMPONENT_LABELS[requestDoc.componentType]}.`,
+          error: `Your blood group (${dpRow.blood_group}) is not compatible with ${reqRow.blood_group} for ${COMPONENT_LABELS[reqRow.component_type]}.`,
         });
       }
 
-      const existingIdx = requestDoc.responses.findIndex(
-        (r) => r.donor.toString() === req.user._id.toString()
-      );
+      const { error: upsertErr } = await supabase
+        .from('request_responses')
+        .upsert(
+          {
+            request_id: reqRow.id,
+            donor_id: req.user._id,
+            donor_profile_id: dpRow.id,
+            status: decision,
+            message,
+            consent_to_share_contact: decision === 'accepted' ? Boolean(consentToShareContact) : false,
+            responded_at: new Date().toISOString(),
+          },
+          { onConflict: 'request_id,donor_id' }
+        )
+        .select('*');
+      throwIfDbError(upsertErr);
 
-      const responseEntry = {
-        donor: req.user._id,
-        donorProfile: donorProfile._id,
-        status: decision,
-        message,
-        consentToShareContact: decision === 'accepted' ? Boolean(consentToShareContact) : false,
-        respondedAt: new Date(),
-      };
-
-      if (existingIdx >= 0) {
-        requestDoc.responses[existingIdx] = responseEntry;
-      } else {
-        requestDoc.responses.push(responseEntry);
-      }
-
+      let updatedReqRow = reqRow;
       if (decision === 'accepted') {
-        requestDoc.status = 'Donor Responded';
+        const { data: upd, error: updErr } = await supabase
+          .from('blood_requests')
+          .update({ status: 'Donor Responded' })
+          .eq('id', reqRow.id)
+          .select('*')
+          .single();
+        throwIfDbError(updErr);
+        updatedReqRow = upd;
       }
-
-      await requestDoc.save();
 
       await createNotification({
-        recipientId: requestDoc.requester,
+        recipientId: reqRow.requester_id,
         type: decision === 'accepted' ? 'request_accepted' : 'request_declined',
         title:
           decision === 'accepted'
-            ? `Donor Accepted Request for ${requestDoc.patientName}`
-            : `Donor Declined Request for ${requestDoc.patientName}`,
+            ? `Donor Accepted Request for ${reqRow.patient_name}`
+            : `Donor Declined Request for ${reqRow.patient_name}`,
         message:
           decision === 'accepted'
-            ? `${req.user.name} (${donorProfile.bloodGroup}) accepted your ${requestDoc.bloodGroup} request at ${requestDoc.hospitalName}.${consentToShareContact ? ' Contact details shared with consent.' : ''}`
-            : `${req.user.name} could not fulfill the ${requestDoc.bloodGroup} request right now.`,
-        relatedRequest: requestDoc._id,
+            ? `${req.user.name} (${dpRow.blood_group}) accepted your ${reqRow.blood_group} request at ${reqRow.hospital_name}.${consentToShareContact ? ' Contact details shared with consent.' : ''}`
+            : `${req.user.name} could not fulfill the ${reqRow.blood_group} request right now.`,
+        relatedRequest: reqRow.id,
         sendEmail: decision === 'accepted',
       });
 
       const io = getSocketIO();
       if (io) {
-        io.emit('request:updated', { _id: requestDoc._id, status: requestDoc.status });
+        io.emit('request:updated', { _id: updatedReqRow.id, status: updatedReqRow.status });
       }
 
+      const [hydrated] = await hydrateBloodRequests([updatedReqRow]);
       res.json({
         message:
           decision === 'accepted'
             ? 'Thank you for stepping up! The requester has been notified.'
             : 'Response recorded.',
-        request: sanitizeRequestForViewer(requestDoc, req.user),
+        request: sanitizeRequestForViewer(hydrated, req.user),
       });
     } catch (err) {
       next(err);
@@ -432,44 +495,65 @@ router.post(
   }
 );
 
-// Update request status (Requester or Admin)
 async function updateStatusHandler(req, res, next) {
   try {
+    const supabase = getSupabase();
     const { status } = z.object({ status: z.enum(REQUEST_STATUSES) }).parse(req.body);
-    const requestDoc = await BloodRequest.findById(req.params.id);
-    if (!requestDoc) {
+
+    const { data: reqRow, error: findErr } = await supabase
+      .from('blood_requests')
+      .select('*')
+      .eq('id', req.params.id)
+      .maybeSingle();
+    throwIfDbError(findErr);
+
+    if (!reqRow) {
       return res.status(404).json({ error: 'Blood request not found.' });
     }
 
-    const isOwner = requestDoc.requester.toString() === req.user._id.toString();
+    const isOwner = String(reqRow.requester_id) === String(req.user._id);
     const isAdmin = req.user.role === 'admin';
     if (!isOwner && !isAdmin) {
       return res.status(403).json({ error: 'Only the requester or an admin can update status.' });
     }
 
-    requestDoc.status = status;
+    const updates = { status };
     if (status === 'Fulfilled') {
-      requestDoc.fulfilledAt = new Date();
-      requestDoc.unitsFulfilled = Math.max(requestDoc.unitsFulfilled, requestDoc.unitsRequired);
-    }
-    await requestDoc.save();
-
-    // Notify responding donors if Fulfilled or Cancelled
-    if (['Fulfilled', 'Cancelled'].includes(status) && requestDoc.responses.length > 0) {
-      const notifType = status === 'Fulfilled' ? 'request_fulfilled' : 'request_cancelled';
-      const acceptedDonors = requestDoc.responses.filter((r) => r.status === 'accepted');
-      await createBulkNotifications(
-        acceptedDonors.map((r) => ({
-          recipientId: r.donor,
-          type: notifType,
-          title: `Blood Request ${status}: ${requestDoc.patientName}`,
-          message: `The ${requestDoc.bloodGroup} request at ${requestDoc.hospitalName} has been marked as ${status}.`,
-          relatedRequest: requestDoc._id,
-        }))
-      );
+      updates.fulfilled_at = new Date().toISOString();
+      updates.units_fulfilled = Math.max(reqRow.units_fulfilled || 0, reqRow.units_required);
     }
 
-    res.json({ request: sanitizeRequestForViewer(requestDoc, req.user) });
+    const { data: updatedRow, error: updErr } = await supabase
+      .from('blood_requests')
+      .update(updates)
+      .eq('id', reqRow.id)
+      .select('*')
+      .single();
+    throwIfDbError(updErr);
+
+    if (['Fulfilled', 'Cancelled'].includes(status)) {
+      const { data: acceptedResps } = await supabase
+        .from('request_responses')
+        .select('donor_id')
+        .eq('request_id', reqRow.id)
+        .eq('status', 'accepted');
+
+      if (acceptedResps?.length) {
+        const notifType = status === 'Fulfilled' ? 'request_fulfilled' : 'request_cancelled';
+        await createBulkNotifications(
+          acceptedResps.map((r) => ({
+            recipientId: r.donor_id,
+            type: notifType,
+            title: `Blood Request ${status}: ${reqRow.patient_name}`,
+            message: `The ${reqRow.blood_group} request at ${reqRow.hospital_name} has been marked as ${status}.`,
+            relatedRequest: reqRow.id,
+          }))
+        );
+      }
+    }
+
+    const [hydrated] = await hydrateBloodRequests([updatedRow]);
+    res.json({ request: sanitizeRequestForViewer(hydrated, req.user) });
   } catch (err) {
     next(err);
   }
@@ -478,43 +562,58 @@ async function updateStatusHandler(req, res, next) {
 router.patch('/:id/status', authenticate, updateStatusHandler);
 router.put('/:id/status', authenticate, updateStatusHandler);
 
-// Cancel / delete blood request (Requester or Admin)
 router.delete('/:id', authenticate, async (req, res, next) => {
   try {
-    const requestDoc = await BloodRequest.findById(req.params.id);
-    if (!requestDoc) {
+    const supabase = getSupabase();
+    const { data: reqRow, error: findErr } = await supabase
+      .from('blood_requests')
+      .select('*')
+      .eq('id', req.params.id)
+      .maybeSingle();
+    throwIfDbError(findErr);
+
+    if (!reqRow) {
       return res.status(404).json({ error: 'Blood request not found.' });
     }
 
-    const isOwner = requestDoc.requester.toString() === req.user._id.toString();
+    const isOwner = String(reqRow.requester_id) === String(req.user._id);
     const isAdmin = req.user.role === 'admin';
     if (!isOwner && !isAdmin) {
-      return res.status(403).json({ error: 'Only the requester or an admin can delete this request.' });
+      return res
+        .status(403)
+        .json({ error: 'Only the requester or an admin can delete this request.' });
     }
 
-    if (requestDoc.responses.length > 0) {
-      const acceptedDonors = requestDoc.responses.filter((r) => r.status === 'accepted');
+    const { data: acceptedResps } = await supabase
+      .from('request_responses')
+      .select('donor_id')
+      .eq('request_id', reqRow.id)
+      .eq('status', 'accepted');
+
+    if (acceptedResps?.length) {
       await createBulkNotifications(
-        acceptedDonors.map((r) => ({
-          recipientId: r.donor,
+        acceptedResps.map((r) => ({
+          recipientId: r.donor_id,
           type: 'request_cancelled',
-          title: `Blood Request Cancelled: ${requestDoc.patientName}`,
-          message: `The ${requestDoc.bloodGroup} request at ${requestDoc.hospitalName} was cancelled.`,
-          relatedRequest: requestDoc._id,
+          title: `Blood Request Cancelled: ${reqRow.patient_name}`,
+          message: `The ${reqRow.blood_group} request at ${reqRow.hospital_name} was cancelled.`,
+          relatedRequest: null,
         }))
       );
     }
 
-    await BloodRequest.deleteOne({ _id: requestDoc._id });
+    const { error: delErr } = await supabase.from('blood_requests').delete().eq('id', reqRow.id);
+    throwIfDbError(delErr);
+
     res.json({ message: 'Blood request deleted successfully.' });
   } catch (err) {
     next(err);
   }
 });
 
-// Record completed donation toward a request
 router.post('/:id/complete', authenticate, async (req, res, next) => {
   try {
+    const supabase = getSupabase();
     const { donorId, unitsDonated = 1, notes = '' } = z
       .object({
         donorId: z.string(),
@@ -523,65 +622,100 @@ router.post('/:id/complete', authenticate, async (req, res, next) => {
       })
       .parse(req.body);
 
-    const requestDoc = await BloodRequest.findById(req.params.id);
-    if (!requestDoc) {
+    const { data: reqRow, error: findErr } = await supabase
+      .from('blood_requests')
+      .select('*')
+      .eq('id', req.params.id)
+      .maybeSingle();
+    throwIfDbError(findErr);
+
+    if (!reqRow) {
       return res.status(404).json({ error: 'Blood request not found.' });
     }
 
-    const isOwner = requestDoc.requester.toString() === req.user._id.toString();
+    const isOwner = String(reqRow.requester_id) === String(req.user._id);
     const isAdmin = req.user.role === 'admin';
     if (!isOwner && !isAdmin) {
-      return res.status(403).json({ error: 'Not authorized to record donation for this request.' });
+      return res
+        .status(403)
+        .json({ error: 'Not authorized to record donation for this request.' });
     }
 
-    const donorProfile = await DonorProfile.findOne({ user: donorId });
-    if (!donorProfile) {
+    const { data: dpRow, error: dpErr } = await supabase
+      .from('donor_profiles')
+      .select('*')
+      .eq('user_id', donorId)
+      .maybeSingle();
+    throwIfDbError(dpErr);
+
+    if (!dpRow) {
       return res.status(404).json({ error: 'Donor profile not found.' });
     }
 
-    const respIdx = requestDoc.responses.findIndex(
-      (r) => r.donor.toString() === donorId.toString()
-    );
-    if (respIdx >= 0) {
-      requestDoc.responses[respIdx].status = 'completed';
+    await supabase
+      .from('request_responses')
+      .update({ status: 'completed' })
+      .eq('request_id', reqRow.id)
+      .eq('donor_id', donorId);
+
+    const nextUnitsFulfilled = (reqRow.units_fulfilled || 0) + unitsDonated;
+    const reqUpdates = { units_fulfilled: nextUnitsFulfilled };
+    if (nextUnitsFulfilled >= reqRow.units_required) {
+      reqUpdates.status = 'Fulfilled';
+      reqUpdates.fulfilled_at = new Date().toISOString();
     }
 
-    requestDoc.unitsFulfilled += unitsDonated;
-    if (requestDoc.unitsFulfilled >= requestDoc.unitsRequired) {
-      requestDoc.status = 'Fulfilled';
-      requestDoc.fulfilledAt = new Date();
-    }
-    await requestDoc.save();
+    const { data: updatedReqRow, error: updErr } = await supabase
+      .from('blood_requests')
+      .update(reqUpdates)
+      .eq('id', reqRow.id)
+      .select('*')
+      .single();
+    throwIfDbError(updErr);
 
-    const record = await DonationRecord.create({
-      donor: donorId,
-      donorProfile: donorProfile._id,
-      bloodRequest: requestDoc._id,
-      hospitalName: requestDoc.hospitalName,
-      city: requestDoc.city,
-      bloodGroup: donorProfile.bloodGroup,
-      componentType: requestDoc.componentType,
-      unitsDonated,
-      donationDate: new Date(),
-      status: 'completed',
-      verifiedByHospital: req.user.role === 'hospital' || req.user.role === 'admin',
-      notes,
-    });
+    const nowIso = new Date().toISOString();
+    const { data: donRow, error: donErr } = await supabase
+      .from('donation_records')
+      .insert({
+        donor_id: donorId,
+        donor_profile_id: dpRow.id,
+        blood_request_id: reqRow.id,
+        hospital_name: reqRow.hospital_name,
+        city: reqRow.city,
+        blood_group: dpRow.blood_group,
+        component_type: reqRow.component_type,
+        units_donated: unitsDonated,
+        donation_date: nowIso,
+        status: 'completed',
+        verified_by_hospital: req.user.role === 'hospital' || req.user.role === 'admin',
+        notes,
+      })
+      .select('*')
+      .single();
+    throwIfDbError(donErr);
 
-    donorProfile.totalDonations += 1;
-    donorProfile.lastDonationDate = new Date();
-    donorProfile.availabilityStatus = 'cooldown';
-    await donorProfile.save();
+    await supabase
+      .from('donor_profiles')
+      .update({
+        total_donations: (dpRow.total_donations || 0) + 1,
+        last_donation_date: nowIso,
+        availability_status: 'cooldown',
+      })
+      .eq('id', dpRow.id);
 
     await createNotification({
       recipientId: donorId,
       type: 'request_fulfilled',
       title: 'Donation Recorded — Thank You!',
-      message: `Your donation at ${requestDoc.hospitalName} has been recorded. Your profile is now in recovery cooldown.`,
-      relatedRequest: requestDoc._id,
+      message: `Your donation at ${reqRow.hospital_name} has been recorded. Your profile is now in recovery cooldown.`,
+      relatedRequest: reqRow.id,
     });
 
-    res.json({ request: sanitizeRequestForViewer(requestDoc, req.user), donationRecord: record });
+    const [hydrated] = await hydrateBloodRequests([updatedReqRow]);
+    res.json({
+      request: sanitizeRequestForViewer(hydrated, req.user),
+      donationRecord: serializeDonationRecord(donRow),
+    });
   } catch (err) {
     next(err);
   }

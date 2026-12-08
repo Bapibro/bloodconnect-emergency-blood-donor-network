@@ -1,16 +1,29 @@
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
-import { User } from '../models/User.js';
+import { getSupabase } from '../db/supabaseClient.js';
+import { serializeUser } from '../db/serializers.js';
 
 export function signToken(user) {
   return jwt.sign(
     {
-      sub: user._id.toString(),
+      sub: String(user._id || user.id),
       role: user.role,
     },
     env.jwtSecret,
     { expiresIn: env.jwtExpiresIn }
   );
+}
+
+async function fetchActiveUserById(id) {
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from('users')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (error || !data) return null;
+  return serializeUser(data);
 }
 
 export async function authenticate(req, res, next) {
@@ -23,7 +36,7 @@ export async function authenticate(req, res, next) {
     const token = authHeader.slice(7).trim();
     const payload = jwt.verify(token, env.jwtSecret);
 
-    const user = await User.findById(payload.sub);
+    const user = await fetchActiveUserById(payload.sub);
     if (!user || !user.isActive) {
       return res.status(401).json({ error: 'Account is inactive or no longer exists.' });
     }
@@ -36,7 +49,7 @@ export async function authenticate(req, res, next) {
 
     req.user = user;
     next();
-  } catch (err) {
+  } catch {
     return res.status(401).json({ error: 'Invalid or expired session token.' });
   }
 }
@@ -49,7 +62,7 @@ export async function optionalAuthenticate(req, _res, next) {
     }
     const token = authHeader.slice(7).trim();
     const payload = jwt.verify(token, env.jwtSecret);
-    const user = await User.findById(payload.sub);
+    const user = await fetchActiveUserById(payload.sub);
     if (user && user.isActive && !user.isSuspended) {
       req.user = user;
     }

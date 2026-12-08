@@ -1,42 +1,46 @@
-# BloodConnect — Database Design Documentation
+# BloodConnect — Database Design Documentation (Supabase PostgreSQL)
 
-**Database Engine:** MongoDB (Mongoose ODM)
+**Database Engine:** PostgreSQL (Supabase Cloud)  
+**Migration File:** [`supabase/migrations/001_initial_schema.sql`](../supabase/migrations/001_initial_schema.sql)
 
-## Collections & Relationships
+## Tables, Constraints & Relationships
 
-1. **`users` (`User`)**
-   - Primary authentication & role record (`donor`, `patient`, `hospital`, `admin`).
-   - Unique `email` index, compound `{ role, isActive, isSuspended }` index.
-   - Sensitive fields (`passwordHash`, `passwordResetTokenHash`, `passwordResetExpiresAt`) marked `select: false`.
+1. **`public.users`**
+   - `id UUID PRIMARY KEY DEFAULT gen_random_uuid()`, `name`, `email UNIQUE`, `password_hash`, `phone`, `role CHECK ('donor' | 'patient' | 'hospital' | 'admin')`, `is_active`, `is_suspended`, `reported_count`, `report_notes JSONB`, `last_login_at`, `password_reset_token_hash`, `password_reset_expires_at`, `created_at`, `updated_at`.
+   - Indexes: `idx_users_role_status`, `idx_users_email_lower`.
 
-2. **`donorprofiles` (`DonorProfile`)**
-   - `1:1` reference to `User` (`user` unique index).
-   - Stores `age` (18–65), `weightKg` (40–250), `bloodGroup` (enum), `availabilityStatus` (`available` | `unavailable` | `cooldown`), `verificationStatus` (`pending` | `verified` | `flagged`), `lastDonationDate`, `totalDonations`, `contactPreferences`, and GeoJSON `location.coordinates`.
-   - Indexes: `2dsphere` on `location.coordinates` and compound `{ bloodGroup, availabilityStatus, 'location.city' }`.
+2. **`public.donor_profiles`**
+   - `1:1` FK `user_id UUID UNIQUE REFERENCES public.users(id) ON DELETE CASCADE`.
+   - Check constraints: `age BETWEEN 18 AND 65`, `weight_kg BETWEEN 40 AND 250`, `blood_group IN (...)`, `availability_status`, `verification_status`.
+   - Geospatial & search indexes: `idx_donor_profiles_match (blood_group, availability_status, city)`, `idx_donor_profiles_coords (lat, lng)`.
 
-3. **`patientprofiles` (`PatientProfile`)**
-   - `1:1` reference to `User` (`user` unique index).
-   - Stores optional `bloodGroup`, `emergencyContactName`, `emergencyContactPhone`, and location.
+3. **`public.patient_profiles`**
+   - `1:1` FK `user_id UUID UNIQUE REFERENCES public.users(id) ON DELETE CASCADE`.
 
-4. **`hospitals` (`Hospital`)**
-   - `1:1` reference to `User` (`user` unique index).
-   - Unique `registrationNumber` constraint, `verificationStatus` (`pending` | `verified` | `rejected`), `verifiedBy` ref `User`, `hasBloodBank`, `emergencyDeskPhone`, and GeoJSON `2dsphere` index.
+4. **`public.hospitals`**
+   - `1:1` FK `user_id UUID UNIQUE REFERENCES public.users(id) ON DELETE CASCADE`, `registration_number UNIQUE`, `verified_by REFERENCES public.users(id) ON DELETE SET NULL`.
+   - Indexes: `idx_hospitals_status_city`, `idx_hospitals_name`.
 
-5. **`bloodrequests` (`BloodRequest`)**
-   - References `requester` (`User`) and optional `hospitalRef` (`Hospital`).
-   - Stores `bloodGroup`, `componentType` (`rbc` | `whole_blood` | `plasma` | `platelets`), `unitsRequired` (1–20), `unitsFulfilled`, `urgencyLevel` (`critical` | `urgent` | `standard`), `status` (`Pending` | `Matching Donors` | `Donor Responded` | `Fulfilled` | `Cancelled` | `Expired`), embedded `responses[]` with `consentToShareContact` flag, and `2dsphere` location index.
+5. **`public.blood_requests`**
+   - FKs: `requester_id REFERENCES public.users(id) ON DELETE CASCADE`, `hospital_id REFERENCES public.hospitals(id) ON DELETE SET NULL`.
+   - Check constraints on `blood_group`, `component_type`, `units_required BETWEEN 1 AND 20`, `urgency_level`, `status`.
+   - Indexes: `idx_blood_requests_feed`, `idx_blood_requests_requester`, `idx_blood_requests_required_date`.
 
-6. **`donationrecords` (`DonationRecord`)**
-   - References `donor` (`User`), `donorProfile` (`DonorProfile`), and optional `bloodRequest` (`BloodRequest`).
-   - Compound index `{ donor: 1, donationDate: -1 }` for fast donor history queries.
+6. **`public.request_responses`**
+   - Normalized join table replacing embedded subdocuments: `request_id REFERENCES public.blood_requests(id) ON DELETE CASCADE`, `donor_id REFERENCES public.users(id) ON DELETE CASCADE`, `donor_profile_id REFERENCES public.donor_profiles(id) ON DELETE CASCADE`, `consent_to_share_contact BOOLEAN DEFAULT FALSE`, `UNIQUE (request_id, donor_id)`.
 
-7. **`notifications` (`Notification`)**
-   - References `recipient` (`User`) and optional `relatedRequest` (`BloodRequest`).
-   - Tracks `type`, `isRead`, and channel readiness (`inApp`, `emailSent`, `smsReady`, `pushReady`).
-   - Compound index `{ recipient: 1, isRead: 1, createdAt: -1 }`.
+7. **`public.donation_records`**
+   - FKs: `donor_id`, `donor_profile_id`, `blood_request_id ON DELETE SET NULL`.
+   - Index: `idx_donation_records_donor_date (donor_id, donation_date DESC)`.
 
-8. **`adminlogs` (`AdminLog`)**
-   - Immutable audit trail referencing `actor` (`User`), `action`, `targetType`, `targetId`, `details`, and `ipAddress`.
+8. **`public.notifications`**
+   - FKs: `recipient_id REFERENCES public.users(id) ON DELETE CASCADE`, `related_request_id ON DELETE SET NULL`.
+   - Index: `idx_notifications_recipient (recipient_id, is_read, created_at DESC)`.
 
-9. **`supporttickets` (`SupportTicket`)**
-   - Contact & safety support desk submissions with optional `user` reference.
+9. **`public.admin_logs`** & **`public.support_tickets`**
+   - Audit logs and support desk submissions with `updated_at` triggers.
+
+## Row Level Security (RLS)
+- RLS is **enabled on all 10 tables**.
+- Direct `anon` / client PostgREST access is locked down by default (only public `SELECT` on verified hospitals and `INSERT` on support tickets).
+- All backend API operations run server-side using `SUPABASE_SERVICE_ROLE_KEY`, which is never exposed to frontend code.

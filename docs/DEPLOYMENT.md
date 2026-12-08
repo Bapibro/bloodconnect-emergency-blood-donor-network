@@ -1,80 +1,56 @@
-# BloodConnect — Production Deployment Guide (MongoDB Atlas + Render + Vercel)
+# BloodConnect — Production Deployment Guide (Supabase + Render + Vercel)
 
 **Student:** Saurabh Mukherjee (`BT240114CS`)  
-**Stack:** React + Vite (Vercel) | Node.js + Express + Socket.IO (Render) | MongoDB Atlas
+**Stack:** React + Vite (Vercel) | Node.js + Express + Socket.IO (Render) | Supabase PostgreSQL
 
 ---
 
 ## 1. Production Environment Variable Checklist
 
 ### Backend (Render Web Service — Root Directory: `server`)
-| Variable | Required | Example / Notes |
+| Variable | Required | Notes |
 |---|---|---|
 | `NODE_ENV` | Yes | `production` |
-| `PORT` | Yes | `5000` (or Render's injected `PORT`) |
-| `MONGODB_URI` | Yes | `mongodb+srv://<user>:<password>@<cluster>.mongodb.net/bloodconnect?retryWrites=true&w=majority` |
-| `JWT_SECRET` | Yes | Strong random string, **minimum 32 characters** (required in production) |
-| `FRONTEND_URL` | Yes | Exact Vercel domain, e.g. `https://bloodconnect.vercel.app` (supports comma-separated list) |
+| `PORT` | Yes | `5000` (or Render-assigned port) |
+| `SUPABASE_URL` | Yes | `https://<your-project-ref>.supabase.co` |
+| `SUPABASE_SERVICE_ROLE_KEY` | Yes | Server-side secret key from Supabase Project Settings → API (never expose to client!) |
+| `SUPABASE_ANON_KEY` | Optional | Public anon key from Supabase Project Settings → API |
+| `JWT_SECRET` | Yes | Strong random secret (**at least 32 characters**) |
+| `FRONTEND_URL` | Yes | Exact Vercel production URL (e.g., `https://bloodconnect.vercel.app`) |
 | `ALLOW_VERCEL_PREVIEWS` | Optional | `true` to allow `https://*.vercel.app` preview deployments |
-| `AI_PROVIDER` | Optional | `gemini` or `openai` (rule-based fallback works without an AI key) |
-| `AI_API_KEY` | Optional | Gemini or OpenAI API key if external AI responses are enabled |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Optional | SMTP credentials for email notifications & password reset emails |
+| `AI_PROVIDER` / `AI_API_KEY` | Optional | `gemini` or `openai` key (rule-based fallback works automatically without keys) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Optional | SMTP credentials for email alerts |
 
 ### Frontend (Vercel Project — Root Directory: `client`)
-| Variable | Required | Example / Notes |
+| Variable | Required | Notes |
 |---|---|---|
 | `VITE_API_URL` | Yes | Deployed Render backend origin (no trailing slash), e.g. `https://bloodconnect-api.onrender.com` |
 
 ---
 
-## 2. Step-by-Step Deployment Instructions
+## 2. Step-by-Step Deployment
 
-### Step A: Configure MongoDB Atlas
-1. Create a free M0 cluster on [MongoDB Atlas](https://www.mongodb.com/cloud/atlas).
-2. Create a database user with **Read and write to any database** permissions.
-3. Under **Network Access**, add `0.0.0.0/0` (or Render outbound IP ranges) so Render can connect.
-4. Copy the SRV connection string (`mongodb+srv://...`) and replace `<password>` and database name (`bloodconnect`).
+### Step A: Supabase PostgreSQL Setup
+1. Create a free project in [Supabase Dashboard](https://supabase.com/dashboard).
+2. Open **SQL Editor** and execute [`supabase/migrations/001_initial_schema.sql`](../supabase/migrations/001_initial_schema.sql) to create all 10 tables, constraints, indexes, triggers, and RLS policies.
+3. Copy `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` from **Project Settings → API** (keep `SERVICE_ROLE_KEY` strictly server-side on Render).
 
-### Step B: Push Code to GitHub
-1. Create a new GitHub repository named `bloodconnect-emergency-blood-donor-network`.
-2. Push your local `main` branch:
-   ```bash
-   git remote add origin https://github.com/<your-username>/bloodconnect-emergency-blood-donor-network.git
-   git push -u origin main
-   ```
-   *(Verify `.env` is never committed — `.gitignore` blocks all `.env` files.)*
-
-### Step C: Deploy Backend to Render
-1. Log in to [Render](https://render.com) and click **New → Blueprint** (uses root [`render.yaml`](../render.yaml)) or **New → Web Service**.
-2. Connect your GitHub repository:
+### Step B: Render Backend Deployment
+1. In [Render Dashboard](https://dashboard.render.com), select **New → Blueprint** (or **New → Web Service**) connected to `Bapibro/bloodconnect-emergency-blood-donor-network` (`main`).
+2. Confirm settings from [`render.yaml`](../render.yaml):
    - **Root Directory:** `server`
    - **Build Command:** `npm install`
    - **Start Command:** `npm start`
    - **Health Check Path:** `/api/health`
-3. Add the production environment variables from Section 1 (`NODE_ENV=production`, `MONGODB_URI`, `JWT_SECRET`, `FRONTEND_URL`).
-4. Deploy and verify `https://<your-render-service>.onrender.com/api/health` returns:
-   ```json
-   {
-     "status": "ok",
-     "service": "BloodConnect API",
-     "environment": "production",
-     "database": "connected"
-   }
-   ```
+3. Add all backend environment variables (`NODE_ENV=production`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `JWT_SECRET`, `FRONTEND_URL`).
+4. Verify `https://<your-render-service>.onrender.com/api/health` returns `"status": "ok"` and `"database": "connected"`.
 
-### Step D: Deploy Frontend to Vercel
-1. Log in to [Vercel](https://vercel.com) and click **Add New → Project**.
-2. Import your GitHub repository:
+### Step C: Vercel Frontend Deployment
+1. In [Vercel Dashboard](https://vercel.com), create or update the **frontend (`client`)** project connected to `Bapibro/bloodconnect-emergency-blood-donor-network`:
    - **Root Directory:** `client`
    - **Framework Preset:** `Vite`
    - **Build Command:** `npm run build`
    - **Output Directory:** `dist`
-   *(SPA routing rewrites are handled automatically by [`client/vercel.json`](../client/vercel.json).)*
-3. Set Environment Variable: `VITE_API_URL=https://<your-render-service>.onrender.com`
-4. Deploy and copy your live Vercel URL (`https://<your-app>.vercel.app`).
-
-### Step E: Final CORS & End-to-End Smoke Test
-1. Update `FRONTEND_URL` in Render to match your exact Vercel URL and trigger a redeploy (if you used a placeholder earlier).
-2. Open your live Vercel URL and verify:
-   - Health check & donor search load real data from MongoDB Atlas.
-   - Registering a donor/patient, logging in, creating a blood request, donor matching, notifications, and AI assistant all work end-to-end.
+   *(SPA routing is handled by [`client/vercel.json`](../client/vercel.json).)*
+2. Set `VITE_API_URL=https://<your-render-service>.onrender.com`.
+3. Deploy, then update `FRONTEND_URL` in Render to your exact Vercel URL and redeploy Render if needed.

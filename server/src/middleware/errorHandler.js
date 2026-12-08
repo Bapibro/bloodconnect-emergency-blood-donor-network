@@ -18,15 +18,15 @@ export function errorHandler(err, _req, res, _next) {
     });
   }
 
-  if (err?.name === 'CastError') {
+  // PostgreSQL / Supabase error mapping
+  if (err?.code === '22P02') {
     return res.status(400).json({ error: 'Invalid identifier format.' });
   }
-
-  if (err?.code === 11000) {
-    const duplicateFields = Object.keys(err.keyPattern || {});
-    return res.status(409).json({
-      error: `Duplicate value for ${duplicateFields.join(', ') || 'unique field'}.`,
-    });
+  if (err?.code === '23505') {
+    return res.status(409).json({ error: 'Duplicate value violates unique constraint.' });
+  }
+  if (err?.code === '23503' || err?.code === '23514') {
+    return res.status(400).json({ error: err.message || 'Constraint validation failed.' });
   }
 
   const statusCode = err.statusCode || 500;

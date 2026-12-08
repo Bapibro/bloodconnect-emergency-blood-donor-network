@@ -2,7 +2,7 @@ import http from 'http';
 import { Server as SocketIOServer } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import { env } from './config/env.js';
-import { connectDatabase } from './config/db.js';
+import { connectDatabase } from './db/supabaseClient.js';
 import { createApp, isOriginAllowed } from './app.js';
 import { setSocketIO } from './services/notificationService.js';
 import { ensureDemoSeed } from './seed/seedDemo.js';

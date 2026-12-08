@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Building2, ExternalLink, Flag, Lock, MapPin, Phone, Search, ShieldCheck } from 'lucide-react';
+import { Building2, ExternalLink, Flag, Lock, MapPin, Phone, Search, ShieldCheck, X } from 'lucide-react';
 import api from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import DonorMap from '../components/DonorMap';
@@ -33,6 +33,10 @@ export default function FindDonorsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [reportNotice, setReportNotice] = useState('');
+  const [reportTarget, setReportTarget] = useState(null);
+  const [reportReason, setReportReason] = useState('');
+  const [reportError, setReportError] = useState('');
+  const [reportSubmitting, setReportSubmitting] = useState(false);
 
   useEffect(() => {
     api
@@ -82,14 +86,30 @@ export default function FindDonorsPage() {
     );
   };
 
-  const handleReportDonor = async (userId) => {
-    const reason = window.prompt('Describe the concern or suspicious behavior (min 5 characters):');
-    if (!reason || reason.trim().length < 5) return;
+  const openReportModal = (donor) => {
+    setReportTarget(donor);
+    setReportReason('');
+    setReportError('');
+  };
+
+  const submitDonorReport = async (e) => {
+    e.preventDefault();
+    if (!reportTarget) return;
+    if (reportReason.trim().length < 5) {
+      setReportError('Please provide at least 5 characters describing the concern.');
+      return;
+    }
+    setReportSubmitting(true);
+    setReportError('');
     try {
-      await api.post(`/donors/report/${userId}`, { reason: reason.trim() });
-      setReportNotice('Report submitted to administrators for safety review.');
+      await api.post(`/donors/report/${reportTarget.userId}`, { reason: reportReason.trim() });
+      setReportNotice(`Safety report submitted for ${reportTarget.name}. Administrators will review it.`);
+      setReportTarget(null);
+      setReportReason('');
     } catch (err) {
-      setError(err.message);
+      setReportError(err.message);
+    } finally {
+      setReportSubmitting(false);
     }
   };
 
@@ -224,15 +244,44 @@ export default function FindDonorsPage() {
         </div>
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-4 border-t border-slate-100 pt-3 text-xs">
-          <label className="inline-flex items-center gap-2 font-medium text-slate-700">
-            <input
-              type="checkbox"
-              checked={onlyAvailable}
-              onChange={(e) => setOnlyAvailable(e.target.checked)}
-              className="rounded border-slate-300 text-crimson focus:ring-crimson"
-            />
-            Show only available & preliminary-ready donors (56-day interval check)
-          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2 font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={onlyAvailable}
+                onChange={(e) => setOnlyAvailable(e.target.checked)}
+                className="rounded border-slate-300 text-crimson focus:ring-crimson"
+              />
+              Show only available & preliminary-ready donors (56-day interval check)
+            </label>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { label: 'Nagpur', value: 'Nagpur' },
+                { label: 'All Cities', value: '' },
+                { label: 'Pune', value: 'Pune' },
+                { label: 'Mumbai', value: 'Mumbai' },
+              ].map((pill) => {
+                const active = city.trim().toLowerCase() === pill.value.toLowerCase();
+                return (
+                  <button
+                    key={pill.label}
+                    type="button"
+                    onClick={() => {
+                      setCity(pill.value);
+                      setCoords({ lat: '', lng: '' });
+                    }}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                      active
+                        ? 'bg-crimson text-white'
+                        : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           <button
             type="button"
             onClick={handleUseMyGps}
@@ -382,7 +431,7 @@ export default function FindDonorsPage() {
                       {user && (
                         <button
                           type="button"
-                          onClick={() => handleReportDonor(donor.userId)}
+                          onClick={() => openReportModal(donor)}
                           className="inline-flex items-center gap-1 text-slate-400 hover:text-red-600"
                           title="Report suspicious account"
                         >
@@ -459,6 +508,76 @@ export default function FindDonorsPage() {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {reportTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="report-donor-title"
+        >
+          <form
+            onSubmit={submitDonorReport}
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="report-donor-title" className="text-base font-bold text-ink">
+                  Report Suspicious Account
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  Reporting <strong>{reportTarget.name}</strong> ({reportTarget.bloodGroup}) for
+                  safety review.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReportTarget(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                aria-label="Close report modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {reportError && (
+              <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {reportError}
+              </div>
+            )}
+
+            <div className="mt-4">
+              <label htmlFor="report-reason" className="label-text">
+                Reason for Report (min 5 characters)
+              </label>
+              <textarea
+                id="report-reason"
+                rows={4}
+                required
+                minLength={5}
+                value={reportReason}
+                onChange={(e) => setReportReason(e.target.value)}
+                placeholder="Describe fake profile details, unreachable number, solicitation, etc."
+                className="input-field"
+              />
+            </div>
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReportTarget(null)}
+                className="btn-secondary py-2 text-xs"
+              >
+                Cancel
+              </button>
+              <button type="submit" disabled={reportSubmitting} className="btn-primary py-2 text-xs">
+                <Flag className="h-3.5 w-3.5" />
+                {reportSubmitting ? 'Submitting...' : 'Submit Report'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -8,6 +8,7 @@ import {
   MapPin,
   Phone,
   ShieldCheck,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import api from '../api/client';
@@ -24,6 +25,7 @@ import { ErrorAlert, LoadingState, MedicalDisclaimerBanner } from '../components
 
 export default function RequestDetailsPage() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const { user } = useAuth();
 
   const [data, setData] = useState(null);
@@ -34,6 +36,8 @@ export default function RequestDetailsPage() {
   const [consentToShare, setConsentToShare] = useState(true);
   const [donorMessage, setDonorMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const loadDetails = useCallback(async () => {
     try {
@@ -94,6 +98,19 @@ export default function RequestDetailsPage() {
     }
   };
 
+  const handleDeleteRequest = async () => {
+    setDeleting(true);
+    setError('');
+    try {
+      await api.delete(`/requests/${id}`);
+      navigate('/requests');
+    } catch (err) {
+      setError(err.message);
+      setDeleting(false);
+      setConfirmDelete(false);
+    }
+  };
+
   const req = data?.request;
   const compatibility = data?.compatibility;
   const matchedDonors = data?.matchedDonors || [];
@@ -145,6 +162,14 @@ export default function RequestDetailsPage() {
   const urg = URGENCY_STYLES[req.urgencyLevel] || URGENCY_STYLES.standard;
   const isOwnerOrAdmin = req.viewerPermissions?.isRequester || req.viewerPermissions?.isAdmin;
   const isActive = ['Pending', 'Matching Donors', 'Donor Responded'].includes(req.status);
+  const myResponse = useMemo(() => {
+    if (!user?._id || !Array.isArray(req?.responses)) return null;
+    return (
+      req.responses.find(
+        (resp) => String(resp.donor?._id || resp.donor) === String(user._id)
+      ) || null
+    );
+  }, [req?.responses, user?._id]);
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
@@ -223,24 +248,61 @@ export default function RequestDetailsPage() {
           </div>
         )}
 
-        {isOwnerOrAdmin && isActive && (
-          <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-4">
-            <button
-              type="button"
-              onClick={() => handleStatusChange('Fulfilled')}
-              className="btn-primary py-2 text-xs"
-            >
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              Mark Request Fulfilled
-            </button>
-            <button
-              type="button"
-              onClick={() => handleStatusChange('Cancelled')}
-              className="btn-danger-outline py-2 text-xs"
-            >
-              <XCircle className="h-3.5 w-3.5" />
-              Cancel Request
-            </button>
+        {isOwnerOrAdmin && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
+            <div className="flex flex-wrap gap-2">
+              {isActive && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleStatusChange('Fulfilled')}
+                    className="btn-primary py-2 text-xs"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Mark Request Fulfilled
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleStatusChange('Cancelled')}
+                    className="btn-danger-outline py-2 text-xs"
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    Cancel Request
+                  </button>
+                </>
+              )}
+            </div>
+
+            {!confirmDelete ? (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete Request
+              </button>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs">
+                <span className="font-semibold text-red-800">Delete permanently?</span>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={handleDeleteRequest}
+                  className="rounded-lg bg-red-600 px-2.5 py-1 font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                >
+                  {deleting ? 'Deleting...' : 'Confirm Delete'}
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setConfirmDelete(false)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -248,7 +310,20 @@ export default function RequestDetailsPage() {
       {/* Donor Response Box */}
       {user?.role === 'donor' && isActive && (
         <div className="card border-red-200 bg-crimson-light/30">
-          <h2 className="text-base font-bold text-ink">Respond as a Compatible Donor</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-bold text-ink">Respond as a Compatible Donor</h2>
+            {myResponse && (
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold ${
+                  myResponse.status === 'accepted' || myResponse.status === 'completed'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    : 'border-slate-300 bg-white text-slate-700'
+                }`}
+              >
+                You responded: {myResponse.status}
+              </span>
+            )}
+          </div>
           <p className="mt-1 text-xs text-slate-600">
             Compatible donor groups for this request:{' '}
             <strong>{compatibility?.compatibleDonorGroups?.join(', ')}</strong>

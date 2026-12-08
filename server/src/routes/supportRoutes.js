@@ -4,8 +4,11 @@ import { getSupabase, throwIfDbError } from '../db/supabaseClient.js';
 import { serializeSupportTicket } from '../db/serializers.js';
 import { authenticate, authorize, optionalAuthenticate } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
+import { logAdminAction } from '../services/auditService.js';
 
 const router = express.Router();
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const ticketSchema = z.object({
   name: z.string().trim().min(2).max(100),
@@ -15,6 +18,10 @@ const ticketSchema = z.object({
     .default('general'),
   subject: z.string().trim().min(3).max(160),
   message: z.string().trim().min(10).max(2000),
+});
+
+const updateStatusSchema = z.object({
+  status: z.enum(['open', 'resolved']),
 });
 
 router.post('/', optionalAuthenticate, validateBody(ticketSchema), async (req, res, next) => {
@@ -58,5 +65,47 @@ router.get('/', authenticate, authorize('admin'), async (_req, res, next) => {
     next(err);
   }
 });
+
+router.patch(
+  '/:id',
+  authenticate,
+  authorize('admin'),
+  validateBody(updateStatusSchema),
+  async (req, res, next) => {
+    try {
+      if (!UUID_REGEX.test(req.params.id)) {
+        return res.status(404).json({ error: 'Support ticket not found.' });
+      }
+      const supabase = getSupabase();
+      const { data: row, error } = await supabase
+        .from('support_tickets')
+        .update({ status: req.body.status })
+        .eq('id', req.params.id)
+        .select('*')
+        .maybeSingle();
+      throwIfDbError(error);
+
+      if (!row) {
+        return res.status(404).json({ error: 'Support ticket not found.' });
+      }
+
+      await logAdminAction({
+        actorId: req.user._id,
+        action: `support_ticket_${req.body.status}`,
+        targetType: 'system',
+        targetId: row.id,
+        details: `Support ticket "${row.subject}" marked ${req.body.status}`,
+        ipAddress: req.ip || '',
+      });
+
+      res.json({
+        message: `Support ticket marked ${req.body.status}.`,
+        ticket: serializeSupportTicket(row),
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 export default router;

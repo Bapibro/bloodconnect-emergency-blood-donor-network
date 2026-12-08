@@ -336,4 +336,36 @@ describe('BloodConnect Formal Test Cases (TC00–TC15 + PostgreSQL Migration & A
     assert.equal(aiSafety.status, 200);
     assert.equal(aiSafety.body.mode, 'safety_guardrail');
   });
+
+  it('Support ticket creation, admin inbox retrieval, and admin status update (PATCH /api/support/:id)', async () => {
+    const createRes = await request(app).post('/api/support').send({
+      name: 'Nagpur Support User',
+      email: 'support.user@example.com',
+      category: 'emergency_help',
+      subject: 'Urgent verification assistance',
+      message: 'Please verify our emergency hospital coordinator profile.',
+    });
+    assert.equal(createRes.status, 201);
+    const ticketId = createRes.body.ticket._id;
+    assert.equal(createRes.body.ticket.status, 'open');
+
+    const nonAdminPatch = await request(app)
+      .patch(`/api/support/${ticketId}`)
+      .set('Authorization', `Bearer ${patientToken}`)
+      .send({ status: 'resolved' });
+    assert.equal(nonAdminPatch.status, 403);
+
+    const listRes = await request(app)
+      .get('/api/support')
+      .set('Authorization', `Bearer ${adminToken}`);
+    assert.equal(listRes.status, 200);
+    assert.ok(listRes.body.tickets.some((t) => t._id === ticketId));
+
+    const resolveRes = await request(app)
+      .patch(`/api/support/${ticketId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'resolved' });
+    assert.equal(resolveRes.status, 200);
+    assert.equal(resolveRes.body.ticket.status, 'resolved');
+  });
 });
